@@ -1,49 +1,85 @@
-(library (tuna plugin-manager)
-  (export
-    start-plugins!
-    read-configuration-lines!
-    read-repl-line!
-    read-configuration-line!
-    raise-line-failure
-    plugin-line?
-    library-line?
-    index-module?
-    install-plugin!
-    update-plugin!
-    remove-plugin!
-    remove-unused-plugins!
-    installed-plugins
-    plugin-commit
-    module-plugin-source)
-  (import (chezscheme) (tuna files) (tuna installs) (tuna library-lines)
-          (only (tuna core changes) check-main-thread)
-          (only (tuna core definitions) report-safely report-warning)
-          (only (tuna core conditions) condition-text)
-          (only (tuna core modules) import-spec-library loaded-modules set-library-roots!
-                found-library-source found-libraries-under loaded-libraries-under running-module-body
-                module-loaded? module-generation unload-module! reload-module! normal-path)
-          (only (tuna core main-thread) suspend current-task quit-condition?))
+#!tuna
+(import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions))
+
+(module %manager (start-plugins! read-configuration-lines! read-configuration-line! configuration-line read-repl-line! raise-line-failure
+                  plugin-line? line-id index-module? install-plugin! update-plugin! remove-plugin!
+                  remove-unused-plugins! installed-plugins plugin-commit module-plugin-source
+                  configuration-file module-imports module-file-of)
+  (define main-thread (get-thread-id))
+
+  (define (check-main-thread who)
+    (unless (eqv? (get-thread-id) main-thread)
+      (assertion-violation who "only the main thread installs and removes plugins")))
+
+  (define (report-safely c) (report c))
+
+  (define (report-warning who text)
+    (report (condition (make-warning) (make-who-condition who) (make-message-condition text))))
+
+  (define cache-root #f)
+
+  (define (library-source name)
+    (let-values ([(source object found?)
+                  (default-library-search-handler 'import name (library-directories) (library-extensions))])
+      source))
+
+  (define (found-library-source name) (library-source name))
+
+  (define (found-libraries-under folder)
+    (filter (lambda (name) (under? folder (library-source name))) (loaded-modules)))
+
+  (define (loaded-libraries-under folder)
+    (filter (lambda (name) (under? folder (library-source name))) (library-list)))
+
+  (define (module-file-of name) (library-source name))
+
+  ;; The kernel's own entries, which the plugin manager keeps ahead of its
+  ;; roots; kept by Chez's property list, since they are the process's and
+  ;; outlive this module's reload.
+  (define (kernel-library-directories)
+    (or (getprop 'plugins 'kernel-library-directories #f)
+        (let ([directories (library-directories)])
+          (putprop 'plugins 'kernel-library-directories directories)
+          directories)))
+
+  ;; Read as data, so what a module imports is known before it loads.
+  (define (module-imports name)
+    (let ([source (library-source name)])
+      (if (and source (file-exists? source))
+          (guard (c [#t '()])
+            (call-with-input-file source
+              (lambda (p)
+                (get-line p)
+                (let loop ([imports '()])
+                  (let ([form (read p)])
+                    (if (and (pair? form) (eq? (car form) 'import))
+                        (loop (append imports (filter values (map import-spec-library (cdr form)))))
+                        imports))))))
+          '())))
+
+  (define (configuration-file) configuration-file*)
 
   (define tuna-program #f)
   (define home #f)
-  (define configuration-file #f)
+  (define configuration-file* #f)
   (define lib-root #f)
   (define library-root #f)
   (define plugins-root #f)
   (define own-libraries-root #f)
   (define libraries-root #f)
 
-  (define (start-plugins! program home-folder configuration lib library plugins own-libraries libraries)
+  (define (start-plugins! program home-folder configuration lib library plugins own-libraries libraries cache)
+    (set! cache-root cache)
     (set! tuna-program program)
     (set! home home-folder)
-    (set! configuration-file configuration)
+    (set! configuration-file* configuration)
     (set! lib-root lib)
     (set! library-root library)
     (set! plugins-root plugins)
     (set! own-libraries-root own-libraries)
     (set! libraries-root libraries))
 
-  (define (cache-folder part id) (format "~a/.cache/tuna/~a/~a" home part id))
+  (define (cache-folder part id) (format "~a/~a/~a" cache-root part id))
 
   (define (clause? c)
     (and (list? c) (fx= (length c) 2) (memq (car c) '(git commit branch dir local)) (string? (cadr c))))
@@ -99,7 +135,7 @@
     (find (lambda (line) (eq? (line-id line) id)) repl-lines))
 
   (define (configuration-text)
-    (if (file-exists? configuration-file) (read-text-file configuration-file) ""))
+    (if (file-exists? configuration-file*) (read-text-file configuration-file*) ""))
 
   ;; A read error ends the configuration where it stands, as when it runs.
   (define (configuration-forms)
@@ -261,8 +297,8 @@
                        (and head (string-prefix? commit head)))
                      (equal? (install-source-branch found) (line-clause line 'branch))))))))
 
-  ;; An index's lines are needed before its module compiles, and a local
-  ;; index may be edited, so they are read from its file when it changes.
+  ;; An index's main module is data, never compiled, and a local index may
+  ;; be edited, so its lines are read from its file when it changes.
   (define index-lines-read (make-eq-hashtable))
 
   (define (index-lines id)
@@ -347,7 +383,7 @@
                            (own-plugin-file? id source)))))
               (loaded-modules))))
 
-  (define (build-log id) (format "~a/.cache/tuna/builds/~a.log" home id))
+  (define (build-log id) (format "~a/builds/~a.log" cache-root id))
 
   ;; One install or update may build twice, when an update goes back, so
   ;; the log is started once for it and each build adds to it.
@@ -455,11 +491,16 @@
             (finish-install! who line temporary (lambda (build) (call-paused who (plugin-folder id) "plugin" build)))
             (checked-out-commit (plugin-folder id))))))
 
+  (define (check-not-start-plugin who id)
+    (when (memq id '(start plugins))
+      (errorf who "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id)))
+
   ;; A plugin whose modules are loaded keeps its files until it is updated
   ;; or Tuna starts again, so that resolving never changes code that runs.
   ;; plugins/ is Tuna's to manage, but a copy may have been put there by
   ;; hand, so a replacement or a removal is reported.
   (define (resolve-plugin-line! line)
+    (check-not-start-plugin 'use-plugin (line-id line))
     (let* ([id (line-id line)] [found (installed-source id)] [resolved (resolve-line line)])
       (cond
         [resolved
@@ -497,7 +538,7 @@
   (define (library-folder id) (format "~a/~a" libraries-root id))
   (define (library-source-file id) (format "~a/~a.installed" libraries-root id))
   (define (compare-folder id) (format "~a/.~a.compare" libraries-root id))
-  (define (library-build-log id) (format "~a/.cache/tuna/builds/libraries/~a.log" home id))
+  (define (library-build-log id) (format "~a/builds/libraries/~a.log" cache-root id))
 
   (define (make-library-location id folder line)
     (make-location folder line
@@ -697,7 +738,7 @@
           [else (loop (cdr requesters) (cons (car requesters) unique))]))))
 
   (define (requests-of requester folder)
-    (guard (c [(not (quit-condition? c))
+    (guard (c [(not (cancelled? c))
                (if (and (pair? requester) (eq? (car requester) 'plugin))
                    (hashtable-set! line-failures requester c)
                    (report-once c))
@@ -751,7 +792,7 @@
             (lambda (id)
               (hashtable-delete! line-failures (cons 'library id))
               (let ([mine (filter (lambda (r) (eq? (library-line-id (car r)) id)) requests)])
-                (guard (c [(not (quit-condition? c)) (fail-library! id mine c)])
+                (guard (c [(not (cancelled? c)) (fail-library! id mine c)])
                   (locate-library! id mine))))
             (request-ids requests))
           (for-each
@@ -806,7 +847,7 @@
         (for-each (lambda (resume) (resume void)) resumes)))
     (let wait ()
       (when resolving?
-        (if (and (current-task) (not (running-module-body)))
+        (if (current-task)
             (suspend (lambda (resume) (set! waiting (cons resume waiting))))
             (assertion-violation who "plugins and libraries are being installed"))
         (wait)))
@@ -820,7 +861,7 @@
       (lambda (line)
         (let ([key (cons 'plugin (line-id line))])
           (hashtable-delete! line-failures key)
-          (guard (c [(not (quit-condition? c)) (hashtable-set! line-failures key c)])
+          (guard (c [(not (cancelled? c)) (hashtable-set! line-failures key c)])
             (resolve-plugin-line! line))))
       lines)
     (refresh-roots!))
@@ -828,7 +869,11 @@
   (define (resolve-roots!)
     (resolve-libraries!)
     (let ([roots (library-roots)])
-      (set-library-roots! roots)
+      (library-directories
+        (append (kernel-library-directories)
+                (list (cons lib-root (string-append cache-root "/lib")))
+                roots
+                (list (cons library-root (string-append cache-root "/library")))))
       (report-lib-overrides! roots)))
 
   (define (refresh-roots!)
@@ -842,7 +887,7 @@
 
   (define (top-level-spans text)
     (let ([p (open-string-input-port text)]
-          [sfd (make-source-file-descriptor configuration-file (open-bytevector-input-port (string->utf8 text)))])
+          [sfd (make-source-file-descriptor configuration-file* (open-bytevector-input-port (string->utf8 text)))])
       (let loop ([position 0] [spans '()])
         (let-values ([(form end) (get-datum/annotations p sfd position)])
           (cond
@@ -854,23 +899,25 @@
                                spans)))]
             [else (loop end spans)])))))
 
-  (define (imports-plugins? form)
+  (define (imports-tuna? form)
     (and (list? form) (pair? form) (eq? (car form) 'import)
-         (exists (lambda (spec) (equal? (import-spec-library spec) '(tuna plugins))) (cdr form))))
+         (exists (lambda (spec) (equal? (import-spec-library spec) '(tuna))) (cdr form))))
 
+  ;; After the last line, else after an import of (tuna), else at the
+  ;; start.
   (define (insertion-point who spans)
     (let ([lines (filter (lambda (s) (plugin-line? (span-datum s))) spans)])
       (cond
         [(pair? lines) (span-end (car (last-pair lines)))]
-        [(find (lambda (s) (imports-plugins? (span-datum s))) spans) => span-end]
-        [else (assertion-violation who "the configuration does not import (tuna plugins)")])))
+        [(find (lambda (s) (imports-tuna? (span-datum s))) spans) => span-end]
+        [else 0])))
 
   (define (line-span id spans)
     (find (lambda (s) (and (plugin-line? (span-datum s)) (eq? (line-id (span-datum s)) id))) spans))
 
   (define (write-configuration! text)
-    (make-folders! (path-parent configuration-file))
-    (write-file-atomically! configuration-file text))
+    (make-folders! (path-parent configuration-file*))
+    (write-file-atomically! configuration-file* text))
 
   (define (line-text line) (format "~s" line))
 
@@ -937,6 +984,7 @@
       (assertion-violation 'install-plugin! "not a use-plugin line" line))
     (check-main-thread 'install-plugin!)
     (let ([id (line-id line)])
+      (check-not-start-plugin 'install-plugin! id)
       (when (configuration-line id)
         (assertion-violation 'install-plugin! "the configuration has a line for the plugin" id))
       (let ([source (or (resolve-line line)
@@ -955,18 +1003,13 @@
               (raise failure)))
           (insert-configuration-line! 'install-plugin! (line-with-commit line commit))))))
 
-  ;; A module reloaded as an importer of an earlier one has run its body
-  ;; again already.
+  ;; One operation, so the plugin's modules end all new or all as before.
   (define (reload-plugin-modules! id)
-    (let* ([names (plugin-modules id)] [generations (map module-generation names)])
-      (let loop ([names names] [generations generations])
-        (cond
-          [(null? names) #t]
-          [(or (not (module-loaded? (car names)))
-               (not (eqv? (module-generation (car names)) (car generations)))
-               (reload-module! (car names)))
-           (loop (cdr names) (cdr generations))]
-          [else #f]))))
+    (let ([names (filter (lambda (name) (module-owner name)) (plugin-modules id))])
+      (or (null? names)
+          (guard (c [(cancelled? c) (raise c)] [#t (report c) #f])
+            (reload-modules! names)
+            #t))))
 
   (define update-plugin!
     (case-lambda
@@ -1047,9 +1090,11 @@
     (check-main-thread 'remove-plugin!)
     (unless (or (installed-source id) (configuration-line id))
       (assertion-violation 'remove-plugin! "not installed" id))
-    (for-each (lambda (name) (when (module-loaded? name) (unload-module! name)))
-              (reverse (plugin-modules id)))
+    ;; The line goes first: an unload of a module the configuration imports
+    ;; reads the configuration again, which would load the plugin again.
     (comment-out-configuration-line! id)
+    (for-each (lambda (name) (let ([o (module-owner name)]) (when o (unload-owner! o))))
+              (reverse (plugin-modules id)))
     (uninstall! id)
     (refresh-roots!))
 
@@ -1060,8 +1105,8 @@
 
   ;; A plugin is used when a lookup found one of its modules; a library
   ;; when its line was chosen at the last resolution. Installs fill folders
-  ;; while they hold the turn, and git a quit install started may still be
-  ;; filling one after.
+  ;; while they hold the turn, and git that a cancelled install started
+  ;; may still be filling one after.
   (define (remove-unused-plugins!)
     (check-main-thread 'remove-unused-plugins!)
     (call-resolving 'remove-unused-plugins!
@@ -1087,3 +1132,279 @@
                   (delete-tree (string-append libraries-root "/" entry)))))
             (directory-list libraries-root)))
         (resolve-roots!)))))
+
+(import (rename %manager (configuration-file %configuration-file)))
+
+(define (configuration-file) (%configuration-file))
+
+(define %self (current-owner))
+
+(define (start! program home configuration data cache)
+  (let ([tuna (path-parent program)])
+    (start-plugins! program home configuration (string-append (path-parent configuration) "/lib")
+      (let ([library (getenv "TUNA_LIBRARY")])
+        (normal-path (if library (expand-home library home) (string-append tuna "/plugins"))))
+      (string-append data "/plugins")
+      (string-append tuna "/libraries")
+      (string-append data "/libraries")
+      cache)))
+
+(define (installed) (installed-plugins))
+
+(define (configuration-owner)
+  (or (unbox %configuration) (assertion-violation 'plugins:configuration-owner "the configuration has not been read")))
+(define (commit id) (plugin-commit id))
+(define (install! line) (install-plugin! line))
+(define update!
+  (case-lambda
+    [(id) (update-plugin! id)]
+    [(id commit) (update-plugin! id commit)]))
+(define (remove! id) (remove-plugin! id))
+(define (remove-unused!) (remove-unused-plugins!))
+(define (module-source name) (module-plugin-source name))
+
+;;; Evaluating top-level forms
+
+(define (%unwrap x) (if (annotation? x) (annotation-stripped x) x))
+(define (%parts x) (if (annotation? x) (annotation-expression x) x))
+
+(define (%top-level-imports form)
+  (let ([form (%unwrap form)])
+    (cond
+      [(and (pair? form) (eq? (car form) 'import) (list? form))
+       (filter values (map import-spec-library (cdr form)))]
+      [(and (pair? form) (eq? (car form) 'begin) (list? form))
+       (apply append (map %top-level-imports (cdr form)))]
+      [else '()])))
+
+;; A library built into Chez, such as (scheme), wins over a file of the
+;; same name.
+(define (%tuna-module? name)
+  (let ([source (module-file-of name)])
+    (and source (tuna-file? source)
+         (not (and (member name (library-list)) (not (library-object-filename name)))))))
+
+;; A module is loaded before the form that imports it compiles: a load
+;; waits while an operation on modules is under way, where an import would
+;; raise, and an unloaded module loads again as a new instance.
+(define (%evaluate form)
+  (let ([imports (filter %tuna-module? (%top-level-imports form))])
+    (for-each (lambda (name) (unless (module-owner name) (load-module! name))) imports)
+    (when (eq? (current-owner) (unbox %configuration))
+      (set-box! %imported (append (unbox %imported) imports)))
+    (parameterize ([generate-inspector-information #f])
+      (eval form (interaction-environment)))))
+
+(define %configuration (box #f))
+(define %imported (box '()))
+
+;; A line is data that eval-form reads from a top-level form, so a line
+;; the expander meets is a mistake to name.
+(define-values ()
+  (begin
+    (eval '(define-syntax use-plugin
+             (lambda (x)
+               (syntax-violation 'use-plugin
+                 "expected an id and clauses (git url), (commit hex), (branch name), (dir path) or (local folder), then (config form ...) only in a top-level line"
+                 x)))
+          (interaction-environment))
+    (eval '(define-syntax plugin
+             (lambda (x)
+               (syntax-violation 'plugin "a plugin line outside an index's main module" x)))
+          (interaction-environment))
+    (values)))
+
+(define (eval-form form)
+  (let ([datum (%unwrap form)])
+    ;; The configuration's file was read as data before it ran; a line
+    ;; evaluated as the configuration's from elsewhere is read here.
+    (if (eq? (current-owner) (unbox %configuration))
+        (when (and (plugin-line? datum) (not (configuration-line (line-id datum))))
+          (read-configuration-line! datum))
+        (read-repl-line! datum))
+    (raise-line-failure datum)
+    (cond
+      [(library-line? datum) (void)]
+      [(plugin-line? datum)
+       (unless (index-module? (list (line-id datum)))
+         (%evaluate `(import (,(line-id datum)))))
+       (let ([config (assq 'config (cddr datum))])
+         (when config
+           (for-each (lambda (f) (%call-reporting-form f (lambda () (%eval-config-form f))))
+                     (cdr (%parts (car (last-pair (%parts form))))))))]
+      [else (%evaluate form)])))
+
+(define (%eval-config-form form)
+  (let ([datum (%unwrap form)])
+    (cond
+      [(library-line? datum)
+       (errorf 'library "a library line goes at the top level of the configuration or the REPL")]
+      [(plugin-line? datum)
+       (errorf 'use-plugin "a use-plugin line goes at the top level of the configuration or the REPL")]
+      [else (eval-form form)])))
+
+;; A raise at run time carries no form, so the report of one from a form
+;; read from a file names the form and its position.
+(define (%call-reporting-form form thunk)
+  (call/cc
+    (lambda (k)
+      (with-exception-handler
+        (lambda (c)
+          (cond
+            [(cancelled? c) (raise-continuable c)]
+            [(and (warning? c) (not (serious-condition? c))) (report c)]
+            [else
+             (report
+               (if (or (not (condition? c)) (source-condition? c) (syntax-violation? c)
+                       (not (syntax->annotation form)))
+                   c
+                   (condition c (make-source-condition form))))
+             (k (void))]))
+        thunk))))
+
+(define (%read-annotated-forms path consume)
+  (let ([sfd (call-with-port (open-file-input-port path) (lambda (p) (make-source-file-descriptor path p)))])
+    (call-with-port (open-input-file path)
+      (lambda (p)
+        (let loop ([position 0])
+          (let-values ([(form end) (get-datum/annotations p sfd position)])
+            (unless (eof-object? form)
+              (consume form)
+              (loop end))))))))
+
+(define-public (configuration-loaded)
+  "Called once the configuration has been evaluated."
+  (void))
+
+;; A read error ends the configuration: after it, where the next form
+;; starts is unknown.
+(define (%read-configuration!)
+  (let ([old (unbox %configuration)])
+    (when old (unload-owner! old)))
+  (let ([o (make-owner '(init))])
+    (set-box! %configuration o)
+    (set-box! %imported '())
+    (call-as-owner o
+      (lambda ()
+        (%call-reporting-form #f
+          (lambda ()
+            (read-configuration-lines!)
+            (let ([file (%configuration-file)])
+              (when (file-exists? file)
+                (%read-annotated-forms file
+                  (lambda (form) (%call-reporting-form form (lambda () (eval-form form)))))))))))
+    (configuration-loaded)))
+
+;;; The turn
+
+;; The operations the plugin manager mediates, and the reads of init.ss,
+;; run one at a time, each holding the turn; the configuration is read
+;; again only once the operation that unloaded it is done.
+(define %holder (box #f))
+(define %waiting (box '()))
+
+(define (%take-turn!)
+  (let ([me (current-task)])
+    (let wait ()
+      (when (unbox %holder)
+        (suspend (lambda (resume) (set-box! %waiting (append (unbox %waiting) (list resume)))))
+        (wait)))
+    (set-box! %holder me)))
+
+(define (%give-turn! from)
+  (when (eq? (unbox %holder) from)
+    (set-box! %holder #f)
+    (let ([ws (unbox %waiting)])
+      (set-box! %waiting '())
+      (for-each (lambda (resume) (resume void)) ws))))
+
+(define (%hand-turn! from to)
+  (when (eq? (unbox %holder) from)
+    (set-box! %holder to)))
+
+;; A task's winders also run each time it pauses, while its state is
+;; paused; the turn moves only when the code is left.
+(define (%on-leave thunk leave)
+  (dynamic-wind
+    void
+    thunk
+    (lambda () (unless (eq? (task-state (current-task)) 'paused) (leave)))))
+
+(define (load-configuration!)
+  (let ([me (current-task)])
+    (%on-leave
+      (lambda () (%take-turn!) (%read-configuration!))
+      (lambda () (%give-turn! me)))))
+
+(define (%reader)
+  (spawn-task
+    (lambda (restore)
+      (let ([me (current-task)])
+        (%on-leave %read-configuration! (lambda () (%give-turn! me)))))))
+
+(define (%with-importers names)
+  (let ([loaded (loaded-modules)])
+    (let loop ([found names])
+      (let ([more (filter (lambda (name)
+                            (and (not (member name found))
+                                 (exists (lambda (import) (member import found)) (module-imports name))))
+                          loaded)])
+        (if (null? more) found (loop (append found more)))))))
+
+(define %repl (box #f))
+
+(define (repl-owner)
+  (let ([o (unbox %repl)])
+    (if (and o (owner-live? o))
+        o
+        (let ([o (make-owner '(repl))])
+          (set-box! %repl o)
+          o))))
+
+;; The configuration imports what its lines name, so an operation that
+;; unloads one of those modules unloads the configuration first and reads
+;; it again after, as a fresh start would. One that unloads the plugin
+;; manager leaves the read to start's new body, and keeps the turn, so the
+;; old instance mediates nothing after it.
+(define (%mediate unloads thunk)
+  (let ([self? (member '(plugins) unloads)])
+    (if (not (or self? (exists (lambda (name) (member name (unbox %imported))) unloads)))
+        (thunk)
+        (let ([me (current-task)] [reader #f] [asked? #f])
+          (%on-leave
+            (lambda ()
+              (%take-turn!)
+              ;; An unload once asked for stands, so a cut that lands while
+              ;; the configuration's unload waits still leaves it to read.
+              (set! asked? #t)
+              (let ([config (unbox %configuration)])
+                (when (and config (owner-live? config)) (unload-owner! config)))
+              ;; The new instance cannot find this one's REPL owner, and
+              ;; making an owner of a live name raises.
+              (when self?
+                (let ([r (unbox %repl)]) (when (and r (owner-live? r)) (unload-owner! r))))
+              (call-with-values thunk
+                (lambda results
+                  (unless self?
+                    (set! reader (%reader))
+                    (join-task reader))
+                  (apply values results))))
+            (lambda ()
+              (cond
+                [self? (void)]
+                [(and reader (not (eq? (task-state reader) 'done))) (%hand-turn! me reader)]
+                [(and asked? (not reader)) (let ([r (%reader)]) (%hand-turn! me r))]
+                [else (%give-turn! me)])))))))
+
+(advice-add! reload-modules!
+  (lambda (next names)
+    (if (and (list? names) (for-all list? names))
+        (%mediate (%with-importers names) (lambda () (next names)))
+        (next names))))
+
+(advice-add! unload-owner!
+  (lambda (next owner)
+    (let ([name (and (owner? owner) (owner-name owner))])
+      (if (and name (eq? (module-owner name) owner))
+          (%mediate (%with-importers (list name)) (lambda () (next owner)))
+          (next owner)))))

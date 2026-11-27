@@ -1,4 +1,4 @@
-(library (tuna installs)
+(library (plugins installs)
   (export
     install-id?
     delete-tree
@@ -21,10 +21,8 @@
     library-files
     tuna-file?
     reserved-library-name?)
-  (import (chezscheme) (tuna process) (tuna files)
-          (only (tuna core changes) find-owner)
-          (only (tuna core modules) running-module-body)
-          (only (tuna core main-thread) post-task! suspend current-task))
+  (import (chezscheme) (plugins process) (plugins files)
+          (only (tuna) current-task fork-task join-task spawn-task make-cancelled cancelled?))
 
   ;; An id names a folder beside the .<id>.new and .<id>.old folders an
   ;; install moves aside.
@@ -154,35 +152,29 @@
     (when (fetching? folder)
       (assertion-violation who (string-append "git is running for the " what) (string->symbol (path-last folder)))))
 
-  ;; A quit ends the task while git may still fill the folder, so the
-  ;; folder stays taken until both git and the task are done. git's end is
-  ;; posted before the resume, so it is counted first when no quit came,
-  ;; and on behalf of (tuna), so that it runs whichever module is unloaded
-  ;; meanwhile. Code that cannot pause, outside a task or in a module's
-  ;; body, waits for git.
+  ;; A cancel ends the waiting task while git may still fill the folder, so
+  ;; the folder stays taken until git is done. Code that cannot pause, such
+  ;; as code outside a task, waits for git.
   (define (call-paused who folder what thunk)
     (check-not-fetching who folder what)
-    (if (or (not (current-task)) (running-module-body))
+    (if (not (current-task))
         (thunk)
         (begin
           (set! fetching (cons folder fetching))
-          (let ([forked? #f] [running 2])
-            (define (done!)
-              (set! running (fx- running 1))
-              (when (fx= running 0)
-                (set! fetching (remove folder fetching))))
-            (let ([result (guard (c [#t (if forked? (done!) (set! fetching (remove folder fetching))) (raise c)])
-                            (suspend
-                              (lambda (resume)
-                                (set! forked? #t)
-                                (fork-thread
-                                  (lambda ()
-                                    (let ([result (guard (c [#t (lambda () (raise c))])
-                                                    (let ([v (thunk)]) (lambda () v)))])
-                                      (post-task! done! (find-owner '(tuna)))
-                                      (resume result)))))))])
-              (done!)
-              result)))))
+          ;; The thread hands its raise over rather than raising, so it is
+          ;; reported once, by the code that waited.
+          (let ([t (fork-task
+                     (lambda (restore)
+                       (dynamic-wind
+                         void
+                         (lambda ()
+                           (guard (c [(not (cancelled? c)) (lambda () (raise c))])
+                             (call-with-values thunk (lambda results (lambda () (apply values results))))))
+                         (lambda () (spawn-task (lambda (restore) (set! fetching (remove folder fetching))))))))])
+            (let-values ([(how detail) (join-task t)])
+              (if (eq? how 'returned)
+                  ((car detail))
+                  (raise (make-cancelled how))))))))
 
   (define (source-extensions) (map car (library-extensions)))
 
@@ -269,9 +261,9 @@
                    [else #f])]
                 [else #f])))))))
 
-  ;; Names Tuna, chez-lang or Chez itself answer for, or the owners' names,
-  ;; are never looked up in an installed root, so a file holding one would
-  ;; be silently passed over.
+  ;; Names Tuna, its start folder, chez-lang or Chez itself answer for, or
+  ;; the owners' names, are never looked up in an installed root, so a file
+  ;; holding one would be silently passed over.
   (define (reserved-library-name? name)
     (or (member name '((init) (repl)))
-        (memq (car name) '(tuna lang csv7 r6rs rnrs chezscheme scheme)))))
+        (memq (car name) '(tuna start plugins lang csv7 r6rs rnrs chezscheme scheme)))))

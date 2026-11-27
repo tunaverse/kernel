@@ -1,4 +1,4 @@
-(library (tuna library-lines)
+(library (plugins library-lines)
   (export
     library-line?
     library-line-id
@@ -10,7 +10,7 @@
     read-library-requests
     choose-library-line
     describe-requester)
-  (import (chezscheme) (only (tuna installs) install-id? commits-equal?))
+  (import (chezscheme) (only (plugins installs) install-id? commits-equal?))
 
   (define (string-clause? c)
     (and (fx= (length c) 2) (memq (car c) '(git commit local)) (string? (cadr c))))

@@ -1,6 +1,6 @@
-(library (tuna process)
+(library (plugins process)
   (export run-program)
-  (import (chezscheme) (tuna files))
+  (import (chezscheme) (plugins files))
 
   ;; Chez's system keeps the exit status, which open-process-ports loses to
   ;; the collector, and it lets other threads collect while it waits; glibc
