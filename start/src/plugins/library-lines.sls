@@ -84,7 +84,8 @@
     (cond
       [(eq? requester 'configuration) "the configuration"]
       [(eq? requester 'repl) "a line at the REPL"]
-      [(eq? requester 'tuna) "Tuna's own library"]
+      [(eq? (car requester) 'tuna) (format "Tuna's own plugin ~a" (cdr requester))]
+      [(eq? (car requester) 'tuna-tests) (format "the tests of Tuna's own plugin ~a" (cdr requester))]
       [else (format "~a ~a" (car requester) (cdr requester))]))
 
   (define (unique-values key values)

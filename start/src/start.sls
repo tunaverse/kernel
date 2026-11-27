@@ -22,6 +22,12 @@
        [cache (%folder "XDG_CACHE_HOME" (string-append home "/.cache"))]
        [init (let ([given (%flag-value "--config=" arguments)])
                (if given (normal-path given) (string-append config "/tuna/init.ss")))])
-  (command-line-arguments (remp (lambda (a) (string-prefix? "--config=" a)) arguments))
-  (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna"))
-  (spawn-task (lambda (restore) (plugins:load-configuration!))))
+  (command-line-arguments
+    (remp (lambda (a) (or (string-prefix? "--config=" a) (string=? a "--install"))) arguments))
+  (if (member "--install" arguments)
+      (begin
+        (plugins:start-install! program home init (string-append data "/tuna") (string-append cache "/tuna"))
+        (spawn-task (lambda (restore) (exit (if (plugins:install-all!) 0 1)))))
+      (begin
+        (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna"))
+        (spawn-task (lambda (restore) (plugins:load-configuration!))))))
