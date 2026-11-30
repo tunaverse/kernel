@@ -1,5 +1,6 @@
 #!tuna
-(import (plugins) (plugins files) (plugins installs) (plugins process))
+(import (plugins) (plugins files) (plugins installs) (plugins process)
+        (rename (only (chezscheme) collect-request-handler) (collect-request-handler chez:collect-request-handler)))
 
 (define %parallel 4)
 (define %limit-seconds 120)
@@ -304,6 +305,12 @@
          (cons* (and (who-condition? c) (condition-who c)) (if (message-condition? c) (condition-message c) c)
                 (if (irritants-condition? c) (condition-irritants c) '())))
        (reports-during thunk)))
+
+;; collect refuses while another thread runs, as a job's or saved data's
+;; writer does; a rendezvous pauses them first.
+(define (collect-garbage)
+  (parameterize ([chez:collect-request-handler (lambda () (collect (collect-maximum-generation)))])
+    (collect-rendezvous)))
 
 ;; A task spawned now runs after the tasks queued before it, and the
 ;; resume it queues while the caller is paused runs only once their batch

@@ -123,6 +123,18 @@
     (test-runner:wait-until (lambda () (unbox set)))
     (check (unbox set))))
 
+(test "collect-garbage collects every generation while another thread runs, where collect refuses"
+  (let* ([started (box #f)] [running (box #t)]
+         [spinner (fork-task (lambda (restore) (set-box! started #t) (let loop () (when (unbox running) (loop)))))]
+         [held (weak-cons (string #\x) '())])
+    (test-runner:wait-until (lambda () (unbox started)))
+    (check-raises (test-runner:raised-with 'collect "cannot collect when multiple threads are active")
+                  (collect (collect-maximum-generation)))
+    (test-runner:collect-garbage)
+    (set-box! running #f)
+    (test-runner:join spinner)
+    (check (bwp-object? (car held)))))
+
 (test "a running-task canceller cancels, from another thread, the task the main thread is running, unless it is the task spared, and returns the task it cancelled"
   (let ([cancel! (test-runner:running-task-canceller)] [me (current-task)] [spared-cancels 0] [stopped #f] [cancelled #f]
         [canceller #f])
