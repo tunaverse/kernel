@@ -197,19 +197,16 @@
         ;; to send KILL; the shell waits for it, so the status is timeout's.
         (values (if (memv status '(124 137)) 'timed-out status) errors output)))))
 
-;; start's body runs again when the plugin manager is reloaded, and the
-;; file must run once per process; the property list is the process's.
 (define (evaluate-file file)
   (unless (string? file) (assertion-violation 'test-runner:evaluate-file "not a string" file))
-  (unless (getprop 'test-runner 'file #f)
-    (let ([file (normal-path file)])
-      (%check-test-file 'test-runner:evaluate-file file)
-      (putprop 'test-runner 'file file)
-      (call-as-owner (make-owner (%owner-name file))
-        (lambda () (spawn-task (lambda (restore) (%evaluate-forms file))))))))
+  (let ([file (normal-path file)])
+    (%check-test-file 'test-runner:evaluate-file file)
+    (putprop 'test-runner 'file file)
+    (call-as-owner (%owner-name file)
+      (lambda () (spawn-task (lambda (restore) (%evaluate-forms file)))))))
 
-;; Owners are named after the file, since tests make owners of their own
-;; and making an owner whose name is live raises.
+;; Owners are named after the file, so a test's own names, such as
+;; (repl), are not the file's.
 (define (%owner-name file)
   (let* ([tests (%tests-folder file)]
          [folder (path-parent tests)]

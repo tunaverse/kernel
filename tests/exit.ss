@@ -6,7 +6,7 @@
         (lambda (p) (let loop () (let ([line (get-line p)]) (if (eof-object? line) '() (cons line (loop)))))))
       '()))
 
-;; Each configuration in exit/ exits its own Tuna. It notes its unloads and
+;; Each configuration in exit/ exits its own Tuna. It notes its exit actions and
 ;; reports in the home's events file, so what the exit did is that file
 ;; and the program's status, and anything else Tuna reports fails the test
 ;; through standard error.
@@ -17,87 +17,96 @@
       (check-equal? "" errors)
       (values status (read-lines (string-append home "/events"))))))
 
-(define unloads '("configuration unloading" "user unloading" "keeper unloading"))
+(define actions '("configuration exiting" "user exiting" "keeper exiting"))
 
-(test "exit takes back every change and unloads every module, the newest first"
+(test "exit runs every exit action, the highest-ranked owner's first: the configuration's, then each module's before its imports'"
   (let-values ([(status events) (exit-run "end")])
     (check-equal? 0 status)
-    (check-equal? unloads events)))
+    (check-equal? actions events)))
 
-(test "exit in a task leaves the task before any module unloads, so its winders can still use a module"
+(test "exit in a task leaves the task before any exit action runs, so its winders can still use a module"
   (let-values ([(status events) (exit-run "winder")])
     (check-equal? 0 status)
-    (check-equal? (cons "leaving the task" unloads) events)))
+    (check-equal? (cons "leaving the task" actions) events)))
 
-(test "an after-thunk that pauses while exit leaves its task runs to its end before any module unloads"
+(test "an after-thunk that pauses while exit leaves its task runs to its end before any exit action runs"
   (let-values ([(status events) (exit-run "winder-pause")])
     (check-equal? 0 status)
-    (check-equal? (cons "leaving the task" unloads) events)))
+    (check-equal? (cons "leaving the task" actions) events)))
 
 (test "an after-thunk's raise while exit leaves its task is reported, and Tuna still exits"
   (let-values ([(status events) (exit-run "raise")])
     (check-equal? 0 status)
-    (check-equal? (cons "reported car" unloads) events)))
+    (check-equal? (cons "reported car" actions) events)))
 
 (test "that raise is taken where it happens, so the task's handler never sees it and the other after-thunks run"
   (let-values ([(status events) (exit-run "guard")])
     (check-equal? 0 status)
-    (check-equal? (append '("reported car" "leaving the task") unloads) events)))
+    (check-equal? (append '("reported car" "leaving the task") actions) events)))
 
 (test "in a command, that raise is reported once and Tuna exits"
   (let-values ([(status events) (exit-run "command")])
     (check-equal? 0 status)
-    (check-equal? (cons "reported car" unloads) events)))
+    (check-equal? (cons "reported car" actions) events)))
 
 (test "an exit called while another leaves its task keeps the first exit's status"
   (let-values ([(status events) (exit-run "status")])
     (check-equal? 0 status)
-    (check-equal? unloads events)))
+    (check-equal? actions events)))
 
-(test "at exit a paused task is left before any module unloads, and its handlers do not run"
+(test "at exit a paused task is left before any exit action runs, and its handlers do not run"
   (let-values ([(status events) (exit-run "paused")])
     (check-equal? 0 status)
-    (check-equal? (cons "leaving the task" unloads) events)))
+    (check-equal? (cons "leaving the task" actions) events)))
 
 (test "a paused task whose after-thunk exits only ends, and the exit under way keeps its status"
   (let-values ([(status events) (exit-run "paused-exit")])
     (check-equal? 0 status)
-    (check-equal? (cons "leaving the task" unloads) events)))
+    (check-equal? (cons "leaving the task" actions) events)))
 
-(test "a quit asked for while exit leaves its task does not cut an unload action short"
+(test "a quit asked for while exit leaves its task does not cut an exit action short"
   (let-values ([(status events) (exit-run "quit")])
     (check-equal? 0 status)
-    (check-equal? (cons "busy unload ended" unloads) events)))
+    (check-equal? (cons "busy exit action ended" actions) events)))
 
-(test "on another thread's task, exit asks the main thread to exit, and unload actions run in tasks"
+(test "on another thread's task, exit asks the main thread to exit, and exit actions run in tasks"
   (let-values ([(status events) (exit-run "thread")])
     (check-equal? 0 status)
-    (check-equal? '("configuration unloading" "unloading in a task" "user unloading" "keeper unloading") events)))
+    (check-equal? '("configuration exiting" "exiting in a task" "user exiting" "keeper exiting") events)))
 
 (test "on a thread Chez forked, exit asks the main thread to exit and returns"
   (let-values ([(status events) (exit-run "chez-thread")])
     (check-equal? 0 status)
-    (check-equal? (cons "exit returned" unloads) events)))
+    (check-equal? (cons "exit returned" actions) events)))
 
 (test "a raise from an after-thunk of Chez's own dynamic-wind can be handled, and Tuna exits once the task ends"
   (let-values ([(status events) (exit-run "chez-winder")])
     (check-equal? 0 status)
-    (check-equal? (append '("handler ran" "the task goes on" "after a pause") unloads) events)))
+    (check-equal? (append '("handler ran" "the task goes on" "after a pause") actions) events)))
 
 (test "a cancel that cuts an after-thunk while exit leaves its task is not reported, and exit still asks about it"
   (let-values ([(status events) (exit-run "cancel-winder")])
     (check-equal? 0 status)
-    (check-equal? (cons "asked about a cancel" unloads) events)))
+    (check-equal? (cons "asked about a cancel" actions) events)))
 
-(test "exit ends the batch it is called in before anything stops or unloads, so batch-ended sees the batch's changes"
+(test "exit ends the batch it is called in before anything stops or an exit action runs, so batch-ended sees the batch's changes"
   (let-values ([(status events) (exit-run "batch")])
     (check-equal? 0 status)
-    (check-equal? (cons "batch ended: changed in the exiting batch" unloads) events)))
+    (check-equal? (cons "batch ended: changed in the exiting batch" actions) events)))
 
 (test "exit goes on when a cancel ends its batch-ended task"
   (let-values ([(status events) (exit-run "batch-cancelled")])
     (check-equal? 0 status)
-    (check-equal? (cons "batch-ended cancels itself" unloads) events)))
+    (check-equal? (cons "batch-ended cancels itself" actions) events)))
+
+(test "restart runs the exit actions, then starts the same program with the same arguments"
+  (let ([home (string-append (getenv "HOME") "/restart")])
+    (test-runner:make-home! home "exit/restart.ss")
+    (let-values ([(status output errors) (program:run home '("--plain"))])
+      (check-equal? "" errors)
+      (check-equal? 3 status)
+      (check-equal? '("started with (\"--plain\")" "exit action" "started again with (\"--plain\")" "exit action")
+                    (read-lines (string-append home "/events"))))))
 
 ;; The configuration notes the first event once exit is held up; one
 ;; SIGINT must then free it.
@@ -114,19 +123,19 @@
 (test "a Ctrl-C stops a batch-ended that holds the exit up in a pause, and Tuna exits"
   (let-values ([(status events) (interrupted-run "batch-stuck" "batch-ended waits")])
     (check-equal? 0 status)
-    (check-equal? (cons "batch-ended waits" unloads) events)))
+    (check-equal? (cons "batch-ended waits" actions) events)))
 
 (test "a Ctrl-C stops a batch-ended that holds the exit up on the main thread, and Tuna exits"
   (let-values ([(status events) (interrupted-run "batch-spin" "batch-ended spins")])
     (check-equal? 0 status)
-    (check-equal? (cons "batch-ended spins" unloads) events)))
+    (check-equal? (cons "batch-ended spins" actions) events)))
 
 (test "a Ctrl-C stops again a stopped task whose after-thunk holds the exit up, and Tuna exits"
   (let-values ([(status events) (interrupted-run "winder-stuck" "after-thunk waits")])
     (check-equal? 0 status)
-    (check-equal? (cons "after-thunk waits" unloads) events)))
+    (check-equal? (cons "after-thunk waits" actions) events)))
 
-(test "a Ctrl-C stops again a thread's task that the unload stopped and whose after-thunk holds the exit up, and Tuna exits"
+(test "a Ctrl-C stops again a thread's task that exit stopped and whose after-thunk holds the exit up, and Tuna exits"
   (let-values ([(status events) (interrupted-run "thread-winder-stuck" "thread's after-thunk waits")])
     (check-equal? 0 status)
-    (check-equal? '("configuration unloading" "thread's after-thunk waits" "user unloading" "keeper unloading") events)))
+    (check-equal? (append actions '("thread's after-thunk waits")) events)))

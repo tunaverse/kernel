@@ -11,13 +11,6 @@
   (check-equal? 1 loaded-calls)
   (check-equal? (plugins-test:configuration-path) (plugins:configuration-file)))
 
-(test "the REPL's owner is made again after it unloads"
-  (let ([repl (plugins:repl-owner)])
-    (check-equal? repl (plugins:repl-owner))
-    (unload-owner! repl)
-    (check (not (eq? repl (plugins:repl-owner))))
-    (check-equal? '(repl) (owner-name (plugins:repl-owner)))))
-
 (test "call-reporting reports a raise with the form's position and returns after-report's value, and reports a warning and goes on"
   (let ([form (car (plugins:file-forms (plugins-test:configuration-path)))])
     (let* ([value #f]

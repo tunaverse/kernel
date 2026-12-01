@@ -81,9 +81,7 @@
     notes))
 
 (define (changes-of definition)
-  (map (lambda (change) (list (owner-name (car change)) (cadr change))) (definition-changes definition)))
-
-(define (change-kinds owner) (map car (owner-changes owner)))
+  (map (lambda (change) (list (car change) (cadr change))) (definition-changes definition)))
 
 (define (at-repl form) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form form))))
 

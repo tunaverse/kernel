@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,6 +47,25 @@ static int tuna_wait_signal(void) {
   }
 }
 
+static int restart_requested;
+
+static void tuna_request_restart(void) {
+  restart_requested = 1;
+}
+
+/* Descriptors Tuna left open without close-on-exec, such as a listening
+   socket, would keep their files and ports from the program started again;
+   a blocked signal would stay blocked in it. */
+static int restart(const char *program, const char *argv[]) {
+  sigset_t none;
+  sigemptyset(&none);
+  sigprocmask(SIG_SETMASK, &none, NULL);
+  close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+  execv(program, (char *const *)argv);
+  perror("tuna: restart");
+  return 1;
+}
+
 int main(int argc, const char *argv[]) {
   if (pipe2(signal_pipe, O_CLOEXEC) != 0) return 1;
   if (fcntl(signal_pipe[1], F_SETFL, O_NONBLOCK) != 0) return 1;
@@ -59,6 +79,7 @@ int main(int argc, const char *argv[]) {
   Sbuild_heap(argv[0], 0);
   Sforeign_symbol("tuna_take_signal", (void *)tuna_take_signal);
   Sforeign_symbol("tuna_wait_signal", (void *)tuna_wait_signal);
+  Sforeign_symbol("tuna_request_restart", (void *)tuna_request_restart);
   /* Chez gives scheme-start every argument but argv[0], and Tuna's own
      library is found beside the program, so its path goes first. */
   char resolved[PATH_MAX];
@@ -70,5 +91,6 @@ int main(int argc, const char *argv[]) {
   for (int i = 1; i <= argc; i++) arguments[i + 1] = argv[i];
   int status = Sscheme_start(argc + 1, arguments);
   Sscheme_deinit();
+  if (restart_requested) return restart(program, argv);
   return status;
 }

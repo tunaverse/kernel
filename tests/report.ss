@@ -25,13 +25,13 @@
     (reverse reported)))
 
 (define (loads-during thunk)
-  (let* ([loaded '()] [note (lambda (next instance) (set! loaded (cons (owner-name instance) loaded)) (next instance))])
+  (let* ([loaded '()] [note (lambda (next instance) (set! loaded (cons instance loaded)) (next instance))])
     (advice-add! module-loaded note)
     (thunk)
     (advice-remove! module-loaded note)
     (reverse loaded)))
 
-(test "advice on report sees each report, and runs as the advice's own owner"
+(test "advice on report sees each report, as the code that raised it"
   (let ([reported (reports-during 1 (lambda () (join-task (spawn-task (lambda (restore) (car 1))))))])
     (check-equal? 1 (length reported))
     (check (assertion-violation? (car (car reported))))
@@ -39,7 +39,7 @@
 
 (test "a report is made in a task of the module the raising code ran for"
   (load-module! '(report good))
-  (let* ([good (module-owner '(report good))]
+  (let* ([good '(report good)]
          [reported (reports-during 1
                      (lambda ()
                        (join-task (call-as-owner good (lambda () (spawn-task (lambda (restore) (car '()))))))))])
@@ -63,38 +63,21 @@
     (loads-during
       (lambda ()
         (check-raises assertion-violation? (load-module! '(report dict)))
-        (check-raises assertion-violation? (load-module! '(report uses-dict))))))
-  ;; The failed body's unload ends between tasks, after the raise.
-  (test-runner:wait-until (lambda () (not (module-owner '(report dict))))))
+        (check-raises error? (load-module! '(report uses-dict)))))))
 
-(test "after a reload whose body raises, the previous version loads again"
-  (check-equal? '((report good))
-    (loads-during
-      (lambda ()
-        (write-module! "report/good" "#!tuna\n(define (hello) 1)\n(error 'good \"broken\")\n")
-        (check-raises error? (reload-modules! '((report good)))))))
-  (check-equal? "hello" ((eval 'report/good:hello (interaction-environment)))))
-
-(test "after a reload that fails to compile, the previous version loads again"
-  (check-equal? '((report good))
-    (loads-during
-      (lambda ()
-        (write-module! "report/good" "#!tuna\n(define (hello) (let ((y)) y))\n")
-        (check-raises syntax-violation? (reload-modules! '((report good)))))))
-  (write-module! "report/good" "#!tuna\n(define (hello) \"hello\")\n"))
-
-(test "report-owner names the owner a report names, which advice on report cannot learn from current-owner"
+(test "report-owner names the owner a report names, which advice on report that acts as its own owner cannot learn from current-owner"
   (check-equal? #f (report-owner))
   (load-module! '(report good))
-  (let* ([seen '()] [note (lambda (next c) (set! seen (cons (list (report-owner) (current-owner)) seen)))]
-         [good (module-owner '(report good))])
+  (let* ([seen '()] [adviser '(report adviser)]
+         [note (lambda (next c)
+                 (call-as-owner adviser (lambda () (set! seen (cons (list (report-owner) (current-owner)) seen)))))]
+         [good '(report good)])
     (advice-add! report note)
     (join-task (call-as-owner good (lambda () (spawn-task (lambda (restore) (call-reporting (lambda () (car '()))))))))
-    (call-reporting (lambda () (load-module! '(report dict))))
+    (call-reporting (lambda () (load-module! '(report broken))))
     (advice-remove! report note)
-    (check-equal? (list (list good (current-owner))) (list (cadr seen)))
-    (check-equal? '(report dict) (owner-name (car (car seen))))
-    (check-equal? (current-owner) (cadr (car seen)))))
+    (check-equal? (list (list good adviser)) (list (cadr seen)))
+    (check-equal? (list '(report broken) adviser) (car seen))))
 
 (test "a task a cancel ends is not reported, on the main thread or on another"
   (let ([reported (reports-during 0

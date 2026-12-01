@@ -3,95 +3,56 @@
     on-main-thread?
     check-main-thread
 
-    owner?
-    owner-name
-    owner-kind
-    owner-number
-    owner-state
-    owner-state-set!
-    owner-rank
-    owner-rank-set!
-    owner-live?
     owner<?
     kernel-owner
-    make-owner
-    made-owner
-    new-module-owner
-    made-owners
-    made-owner-name?
+    rank-module!
+    module-owner?
     current-owner
-    changing-owner
-    record-change!
-    forget-change!
-    owner-change-records
-    change-kind
-    change-detail
-    change-thing
-    change-undo
-    (rename (owner-changes* owner-changes) (owner-threads* owner-threads))
-    on-unload
+    call-as-owner
+    on-exit
 
     task?
     (rename (task-state* task-state) (task-owner* task-owner) (task-frames* task-frames))
-    task-cleanup?
     task-request
-    task-kind
-    task-in-code-of?
     live-tasks
     current-task
     spawn-task
     spawn-kernel-task
-    spawn-cleanup-task
     fork-task
     suspend
     join-task
     cancel-task
     stop-task
     call-with-cancellation-masked
-    call-as-owner
-    call-entered-as
-    mark-unloading-code!
-    notify-unload-waiters!
-    add-unload-waiter!
     begin-body!
+    running-body-name
     finish-body!
-    drop-body!
+    drop-bodies-since!
     body-running
     running-body-records
-    running-body-instance
     forget-raised-in-body!
-    unloaded-condition
-    task-on-thread?
-    changeable-definer
     tuna-dynamic-wind
     tuna-condition-wait
     tuna-sleep
     tuna-register-signal-handler
     exit
+    restart
     enqueue!
     run-main-loop
-    set-exit-runner!
-    exit-unloading?
-    begin-exit-unloading!
-    stop-main-tasks!
-    finish-exit!
-    stop-running-cleanup!
 
     definition-wrapper
     changeable?
+    changeable-definer
+    make-changeable-wrapper
     define-changeable!
     kernel-define!
-    retarget!
-    retarget-changed!
-    take-back-definitions!
-    definition-symbol-of
     advice-add!
     advice-remove!
     override-set!
     override-remove!
     definition-changes
     definition-documentation
-    set-definition-documentation!
+    module-definitions
 
     report
     report-owner
@@ -102,7 +63,6 @@
     tick
     batch-ended
     module-loaded
-    owner-unloading
     exit-anyway?)
   (import (except (chezscheme) exit) (prefix (only (chezscheme) exit) chez:) (tuna conditions))
 
@@ -115,10 +75,12 @@
   (define-record-type thread-state
     (nongenerative)
     (sealed #t)
-    (fields id main? (mutable task) (mutable frames) (mutable kernel-depth)))
+    (fields id main? (mutable task) (mutable acting) (mutable kernel-depth)))
+
+  (define kernel-owner '(tuna))
 
   (define main-thread-id (get-thread-id))
-  (define main-state (make-thread-state main-thread-id #t #f '() 0))
+  (define main-state (make-thread-state main-thread-id #t #f kernel-owner 0))
   (define current-thread-state (make-thread-parameter main-state))
 
   (define (this-thread)
@@ -128,7 +90,7 @@
           (own-thread-state!))))
 
   (define (own-thread-state!)
-    (let ([s (make-thread-state (get-thread-id) #f #f '() 0)])
+    (let ([s (make-thread-state (get-thread-id) #f #f #f 0)])
       (current-thread-state s)
       s))
 
@@ -161,149 +123,91 @@
 
   ;;; Owners
 
-  (define-record-type (owner make-owner* owner?)
-    (nongenerative)
-    (sealed #t)
-    (fields name kind number (mutable rank) (mutable state) (mutable changes) (mutable threads))
-    (protocol
-      (lambda (new)
-        (lambda (name kind number rank)
-          (new name kind number rank 'loaded '() '())))))
+  ;; Modules rank in the order they first loaded, which puts a
+  ;; module above its imports; other names rank above every module, in the
+  ;; order they were first used. Any thread may intern a name, so the table
+  ;; is replaced whole under the mutex and never changed in place.
+  (define made-band (expt 2 50))
+  (define owners-mutex (make-mutex))
+  (define owners
+    (let ([t (make-hashtable equal-hash equal?)])
+      (hashtable-set! t kernel-owner (cons kernel-owner 0))
+      (hashtable-copy t #f)))
+  ;; The interned names themselves, so the names the kernel gave out, which
+  ;; rank compares on every hook change, are found without hashing them.
+  (define interned
+    (let ([t (make-eq-hashtable)])
+      (hashtable-set! t kernel-owner (hashtable-ref owners kernel-owner #f))
+      (hashtable-copy t #f)))
+  (define next-module-rank 1)
+  (define next-made-rank made-band)
 
-  (define kernel-owner (make-owner* '(tuna) 'kernel 1 0))
-
-  (define (owner-live? o)
-    (unless (owner? o) (assertion-violation 'owner-live? "not an owner" o))
-    (eq? (owner-state o) 'loaded))
-
-  (define (owner<? a b)
-    (unless (owner? a) (assertion-violation 'owner<? "not an owner" a))
-    (unless (owner? b) (assertion-violation 'owner<? "not an owner" b))
-    (< (owner-rank a) (owner-rank b)))
-
-  (define (owner-name-list? x)
+  (define (owner-name? x)
     (and (pair? x) (list? x) (for-all symbol? x)))
 
-  ;; Owners made by make-owner rank above every module, in the order their
-  ;; names were first made, so a name made again keeps its place. Any
-  ;; thread's module lookup asks whether a name was made, so the main
-  ;; thread replaces the table whole and never changes it in place.
-  (define made-band (expt 2 50))
-  (define made-ranks (hashtable-copy (make-hashtable equal-hash equal?) #f))
-  (define made-live (make-hashtable equal-hash equal?))
-  (define instance-numbers (make-hashtable equal-hash equal?))
+  (define (owner-entry who name)
+    (or (eq-hashtable-ref interned name #f)
+        (hashtable-ref owners name #f)
+        (begin
+          (unless (owner-name? name)
+            (assertion-violation who "not an owner name, a list of symbols" name))
+          (with-kernel-mutex owners-mutex
+            (or (hashtable-ref owners name #f)
+                (let ([e (cons name next-made-rank)]
+                      [table (hashtable-copy owners #t)] [eqs (hashtable-copy interned #t)])
+                  (set! next-made-rank (+ next-made-rank 1))
+                  (hashtable-set! table name e)
+                  (hashtable-set! eqs name e)
+                  (set! owners (hashtable-copy table #f))
+                  (set! interned (hashtable-copy eqs #f))
+                  e))))))
 
-  (define (next-number! name)
-    (let ([n (fx+ (hashtable-ref instance-numbers name 0) 1)])
-      (hashtable-set! instance-numbers name n)
-      n))
+  (define (module-rank? rank) (< 0 rank made-band))
 
-  (define (make-owner name)
-    (unless (owner-name-list? name)
-      (assertion-violation 'make-owner "not an owner name, a list of symbols" name))
-    (check-main-thread 'make-owner)
-    (when (equal? name '(tuna))
-      (assertion-violation 'make-owner "(tuna) is the kernel's name" name))
-    (when (hashtable-contains? latest-module-instances name)
-      (assertion-violation 'make-owner "a module has that name" name))
-    (when (live-made-owner name)
-      (assertion-violation 'make-owner "an owner of that name is live" name))
-    (let ([rank (or (hashtable-ref made-ranks name #f)
-                    (let ([r (+ made-band (hashtable-size made-ranks))] [ranks (hashtable-copy made-ranks #t)])
-                      (hashtable-set! ranks name r)
-                      (set! made-ranks (hashtable-copy ranks #f))
-                      r))])
-      (let ([o (make-owner* name 'made (next-number! name) rank)])
-        (hashtable-set! made-live name o)
-        o)))
+  (define (rank-module! name)
+    (let ([e (owner-entry 'rank-module! name)])
+      (unless (module-rank? (cdr e))
+        (set-cdr! e next-module-rank)
+        (set! next-module-rank (+ next-module-rank 1)))
+      (car e)))
 
-  (define (made-owner-name? name) (hashtable-contains? made-ranks name))
+  (define (module-owner? name)
+    (let ([e (hashtable-ref owners name #f)])
+      (and e (module-rank? (cdr e)))))
 
-  (define (live-made-owner name)
-    (let ([o (hashtable-ref made-live name #f)])
-      (and o (memq (owner-state o) '(loaded unloading)) o)))
+  (define (owner<? a b)
+    (and (not (eq? a b))
+         (< (cdr (owner-entry 'owner<? a)) (cdr (owner-entry 'owner<? b)))))
 
-  (define (made-owner name)
-    (unless (owner-name-list? name)
-      (assertion-violation 'made-owner "not an owner name, a list of symbols" name))
-    (check-main-thread 'made-owner)
-    (live-made-owner name))
-
-  (define (made-owners)
-    (filter (lambda (o) (memq (owner-state o) '(loaded unloading)))
-            (vector->list (hashtable-values made-live))))
-
-  (define latest-module-instances (make-hashtable equal-hash equal?))
-
-  (define (new-module-owner name rank)
-    (let ([o (make-owner* name 'module (next-number! name) rank)])
-      (hashtable-set! latest-module-instances name o)
-      o))
-
-  ;;; Changes, newest first
-
-  (define-record-type change
-    (nongenerative)
-    (sealed #t)
-    (fields kind thing detail undo))
-
-  (define (owner-change-records o) (owner-changes o))
-
-  (define (record-change! owner kind thing detail undo)
-    (let ([c (make-change kind thing detail undo)])
-      (owner-changes-set! owner (cons c (owner-changes owner)))
-      c))
-
-  (define (forget-change! owner c)
-    (owner-changes-set! owner (remq c (owner-changes owner))))
-
-  (define (owner-changes* o)
-    (unless (owner? o) (assertion-violation 'owner-changes "not an owner" o))
-    (map (lambda (c)
-           (let ([detail (change-detail c)])
-             (list (change-kind c) (change-thing c) (if (weak-pair? detail) (car detail) detail))))
-         (owner-changes o)))
-
-  ;; The owner that code changing something acts for: it must be live, and
-  ;; the kernel makes no change of its own, since nothing would take it back.
   (define (changing-owner who)
-    (let ([o (current-owner)])
-      (cond
-        [(not o) (assertion-violation who "this code acts for no owner; name one with call-as-owner")]
-        [(eq? o kernel-owner) (assertion-violation who "this code acts for no module")]
-        [(not (eq? (owner-state o) 'loaded)) (raise (unloaded-condition who o))]
-        [else o])))
+    (or (current-owner)
+        (assertion-violation who "this code acts for no owner; name one with call-as-owner")))
 
-  (define (unloaded-condition who o)
-    (condition (make-unloaded o) (make-who-condition who)
-      (make-message-condition
-        (format (if (eq? (owner-kind o) 'module) "module ~s is unloaded" "~s is unloaded") (owner-name o)))))
+  (define exit-actions (make-eq-hashtable))
 
-  (define (on-unload thunk)
-    (unless (procedure? thunk) (assertion-violation 'on-unload "not a procedure" thunk))
-    (check-main-thread 'on-unload)
-    (let ([owner (changing-owner 'on-unload)])
-      (kernel-section (this-thread) (record-change! owner 'unload-action thunk #f void)))
+  (define (on-exit thunk)
+    (unless (procedure? thunk) (assertion-violation 'on-exit "not a procedure" thunk))
+    (check-main-thread 'on-exit)
+    (let ([owner (changing-owner 'on-exit)])
+      (hashtable-update! exit-actions owner (lambda (actions) (cons thunk actions)) '()))
     (void))
 
   ;;; Tasks
 
-  ;; The frames live in the record so an unload finds a task paused inside
-  ;; a layer; pause holds a token so a resume continues only its own
-  ;; pause.
+  ;; pause holds a token so a resume continues only its own pause.
   (define-record-type task
     (nongenerative)
     (sealed #t)
     (fields proc owner thread kind lock
             (mutable state) (mutable how) (mutable detail) (mutable joiners)
-            (mutable mask) (mutable cancel) (mutable stop?) (mutable unloaded) (mutable frames)
+            (mutable mask) (mutable cancel) (mutable stop?) (mutable acting)
             (mutable switching?) (mutable continuation) (mutable pause) (mutable resumed)
             (mutable waiting-on) (mutable escape) (mutable stopping?) (mutable winding)
             (mutable stop-deferred?))
     (protocol
       (lambda (new)
         (lambda (proc owner thread kind mask)
-          (new proc owner thread kind (box #f) 'queued #f #f '() mask #f #f #f '()
+          (new proc owner thread kind (box #f) 'queued #f #f '() mask #f #f owner
                #f #f #f #f #f #f #f 0 #f)))))
 
   (define-record-type thread-record
@@ -370,30 +274,34 @@
     (thread-state-task (this-thread)))
 
   (define (current-owner)
-    (let ([s (this-thread)])
-      (owner-acted-for s (thread-state-task s))))
+    (let* ([s (this-thread)] [t (thread-state-task s)])
+      (if t (task-acting t) (thread-state-acting s))))
 
-  (define (owner-acted-for s t)
-    (if t
-        (let ([fs (task-frames t)])
-          (if (null? fs) (task-owner t) (owner-frame-owner (car fs))))
-        (let ([fs (thread-state-frames s)])
-          (cond
-            [(pair? fs) (owner-frame-owner (car fs))]
-            [(thread-state-main? s) kernel-owner]
-            [else #f]))))
+  ;; Code left and re-entered by a continuation, as a pause does, acts
+  ;; again for the name. A module body that raised has given back the name
+  ;; it was loaded as already, which leaving code it called must keep. The
+  ;; winders make no call, so no request lands between a wind's push or pop
+  ;; and its change.
+  (define (call-as-owner name thunk)
+    (unless (procedure? thunk) (assertion-violation 'call-as-owner "not a procedure" thunk))
+    (let* ([name (car (owner-entry 'call-as-owner name))] [outer #f] [s (this-thread)] [t (thread-state-task s)])
+      (if t
+          (dynamic-wind
+            (lambda () (set! outer (task-acting t)) (task-acting-set! t name))
+            thunk
+            (lambda () (when (eq? (task-acting t) name) (task-acting-set! t outer))))
+          (dynamic-wind
+            (lambda () (set! outer (thread-state-acting s)) (thread-state-acting-set! s name))
+            thunk
+            (lambda () (when (eq? (thread-state-acting s) name) (thread-state-acting-set! s outer)))))))
 
   (define (masked-now? s)
     (let ([t (thread-state-task s)])
       (and t (fx> (task-mask t) 0))))
 
-  (define (task-cleanup? t) (eq? (task-kind t) 'cleanup))
-
-  (define (task-on-thread? t) (and (task-thread t) #t))
-
   ;; A task is live once made, so it is queued, forked or started before a
   ;; request can land: one landing in between would leave a task that
-  ;; never runs, which an unload or exit then waits for.
+  ;; never runs, which exit then waits for.
   (define (new-task proc owner thread kind masked?)
     (let ([t (make-task proc owner thread kind (if masked? 1 0))])
       (register-live! t)
@@ -446,18 +354,13 @@
   ;; just paused.
   (define batch-ran? #f)
 
-  ;; switching? is #t while a pause switches the task out or in, when its
-  ;; winders must keep its frames, and ending while it unwinds to end,
-  ;; when they must pop them; requests treat both alike.
+  ;; switching? is #t while a pause switches the task out or in, and while
+  ;; the task unwinds to end; a request does not land then.
   (define (switch-to-loop! t thunk)
     (when t (task-switching?-set! t #t))
     (return-to-loop thunk))
 
-  (define (end-to-loop! t thunk)
-    (when t (task-switching?-set! t 'ending))
-    (return-to-loop thunk))
-
-  (define (pausing? t) (eq? (task-switching? t) #t))
+  (define end-to-loop! switch-to-loop!)
 
   ;; Most items return normally, so the loop takes its continuation once,
   ;; not per item. A raise no item handles reaches unhandled-raise, so the
@@ -482,7 +385,7 @@
               (exit-batch-ended!))
             (when (and batch-ran? (null? taken))
               (set! batch-ran? #f)
-              (unless (or unloading-for-exit? (eq? (wrapper-procedure-procedure batch-ended) do-nothing))
+              (unless (or exiting? (eq? (wrapper-procedure-procedure batch-ended) do-nothing))
                 (set! warned '())
                 (start! (new-task (lambda (restore) (batch-ended)) kernel-owner #f 'kernel #f))))
             (let ([item (dequeue! wait?)])
@@ -506,10 +409,7 @@
     (run-items! #t))
 
   (define (startable? t)
-    (or (not (eq? (task-kind t) 'normal))
-        (and (not unloading-for-exit?)
-             (let ([o (task-owner t)])
-               (or (eq? o kernel-owner) (eq? (owner-state o) 'loaded))))))
+    (or (not (eq? (task-kind t) 'normal)) (not exiting?)))
 
   (define (start! t)
     (when (eq? (task-state t) 'queued)
@@ -542,16 +442,12 @@
                      (task-detail-set! t detail)
                      (let ([js (task-joiners t)]) (task-joiners-set! t '()) js))])
       (task-continuation-set! t #f)
-      (task-frames-set! t '())
       (unless (task-thread t)
         (drop-bodies-of! t)
         (forget-raised-in-body!))
       (with-kernel-mutex live-mutex (hashtable-delete! live t))
-      (when (task-thread t)
-        (let ([o (task-owner t)])
-          (with-kernel-mutex threads-mutex (owner-threads-set! o (remq t (owner-threads o))))))
       (for-each (lambda (join) (join)) joiners)
-      (unless (null? unload-waiters) (notify-unload-waiters!))))
+      (unless (null? end-waiters) (notify-end-waiters!))))
 
   ;; A compile cannot pause, so a warning raised twice comes within one
   ;; item.
@@ -590,7 +486,7 @@
   (define (pending-request? t)
     (if (task-stop-deferred? t)
         (or (task-stop? t) (fx= (task-winding t) 0))
-        (or (task-stop? t) (task-unloaded t) (task-cancel t))))
+        (or (task-stop? t) (task-cancel t))))
 
   ;; The main thread's handler also calls tick. A request lands only in a
   ;; task's own code, never in kernel bookkeeping or while the loop
@@ -605,7 +501,7 @@
       (when (and t (eq? (task-state t) 'running))
         (cond
           [(fx> (thread-state-kernel-depth s) 0)
-           (when (or (task-stop? t) (task-unloaded t) (and (task-cancel t) (fx= (task-mask t) 0)))
+           (when (or (task-stop? t) (and (task-cancel t) (fx= (task-mask t) 0)))
              (set-timer 1))]
           [(task-switching? t)
            (when (and (task-stopping? t) (task-stop? t)) (stop-now! t))]
@@ -621,14 +517,12 @@
     (cond
       [(task-stop? t) (land-stop! t)]
       [(task-stop-deferred? t) (when (fx= (task-winding t) 0) (stop-now! t))]
-      [(task-unloaded t) (raise-unloaded-now! t)]
       [(and (task-cancel t) (fx= (task-mask t) 0)) (raise-cancel-now! t)]))
 
   (define (deliver-at-pause! t)
     (cond
       [(task-stop? t) (land-stop! t) 'none]
       [(task-stop-deferred? t) (if (fx= (task-winding t) 0) (stop-now! t) 'none)]
-      [(task-unloaded t) (raise-unloaded-now! t)]
       [(task-cancel t) (raise-cancel-now! t)]
       [else 'none]))
 
@@ -660,18 +554,6 @@
     (let ([reason (with-task-lock t
                     (let ([b (task-cancel t)]) (task-cancel-set! t #f) (and b (unbox b))))])
       (raise-continuable (make-cancelled reason))))
-
-  ;; Raised under the exception state of the outermost frame of the
-  ;; unloading code, so no handler inside that code catches it and it comes
-  ;; out in the caller as an ordinary raise.
-  (define (raise-unloaded-now! t)
-    (let ([f (with-task-lock t
-               (task-unloaded-set! t #f)
-               (find (lambda (f) (not (eq? (owner-state (owner-frame-owner f)) 'loaded)))
-                     (reverse (task-frames t))))])
-      (when f
-        (current-exception-state (owner-frame-exception-state f))
-        (raise (unloaded-condition 'call-as-owner (owner-frame-owner f))))))
 
   (define (wake-for-request! t)
     (let* ([seen (with-task-lock t (list (task-state t) (task-pause t) (task-waiting-on t)))]
@@ -802,13 +684,6 @@
       (thread-state-task-set! main-state t)
       ((task-continuation t) thunk)))
 
-  (define running-bodies '())
-
-  (define (body-running)
-    (and (pair? running-bodies) (running-body-name (car running-bodies))))
-
-  (define (running-body-records) running-bodies)
-
   ;; The receiver runs in the task, before it pauses, so a resume it calls
   ;; at once is queued and taken once the task has paused. A request that
   ;; arrives while the task pauses keeps it from pausing.
@@ -934,17 +809,12 @@
 
   ;;; Threads that are tasks
 
-  (define threads-mutex (make-mutex))
-
   (define (fork-task proc)
     (unless (procedure? proc) (assertion-violation 'fork-task "not a procedure" proc))
     (let* ([s (this-thread)] [owner (current-owner)])
       (unless owner (assertion-violation 'fork-task "this thread acts for no owner; name one with call-as-owner"))
-      (unless (or (eq? owner kernel-owner) (eq? (owner-state owner) 'loaded))
-        (raise (unloaded-condition 'fork-task owner)))
       (kernel-section s
         (let ([t (new-task proc owner (make-thread-record) 'normal (masked-now? s))])
-          (with-kernel-mutex threads-mutex (owner-threads-set! owner (cons t (owner-threads owner))))
           (with-task-lock t (task-state-set! t 'running))
           (fork-thread (lambda () (run-thread-task! t)))
           t))))
@@ -952,7 +822,7 @@
   ;; A stop escapes to the thread's base; a further stop escapes again,
   ;; skipping the winder it lands in.
   (define (run-thread-task! t)
-    (current-thread-state (make-thread-state (get-thread-id) #f t '() 0))
+    (current-thread-state (make-thread-state (get-thread-id) #f t #f 0))
     (timer-interrupt-handler timer-handler)
     (set-timer timer-ticks)
     (let ([outcome (call/cc
@@ -978,151 +848,48 @@
   (define (report-from-thread c)
     (spawn-task* (lambda (restore) (report-safely c)) (or (current-owner) kernel-owner) 'kernel #f))
 
-  (define (owner-threads* o)
-    (with-kernel-mutex threads-mutex (owner-threads o)))
+  ;;; Module bodies
 
-  ;;; Owner frames
-
-  (define-record-type owner-frame
-    (nongenerative)
-    (sealed #t)
-    (fields owner exception-state))
-
-  ;; A task's frames and its pending &unloaded change only on its own
-  ;; thread and in an unload's scan, which on the main thread runs between
-  ;; tasks, so only another thread's task takes its lock for them. The
-  ;; winders that change them are critical, so interrupts are off already.
-  (define-syntax with-frames-lock
-    (syntax-rules ()
-      [(_ s t e1 e2 ...)
-       (if (thread-state-main? s)
-           (begin e1 e2 ...)
-           (holding-task-lock t e1 e2 ...))]))
-
-  ;; The check and the push are one step against an unload's scan of the
-  ;; task.
-  (define (push-frame! s t frame)
-    (with-frames-lock s t
-      (and (eq? (owner-state (owner-frame-owner frame)) 'loaded)
-           (begin (task-frames-set! t (cons frame (task-frames t))) #t))))
-
-  (define (remove-frame frame fs)
-    (if (and (pair? fs) (eq? (car fs) frame)) (cdr fs) (remq frame fs)))
-
-  ;; Leaving the code withdraws a pending &unloaded.
-  (define (pop-frame! s t frame)
-    (with-frames-lock s t
-      (task-frames-set! t (remove-frame frame (task-frames t)))
-      (when (and (task-unloaded t)
-                 (not (exists (lambda (f) (not (eq? (owner-state (owner-frame-owner f)) 'loaded)))
-                              (task-frames t))))
-        (task-unloaded-set! t #f)))
-    (unless (eq? (owner-state (owner-frame-owner frame)) 'loaded)
-      (notify-unload-waiters!)))
-
-  (define (innermost? t frame)
-    (let ([fs (task-frames t)])
-      (and (pair? fs) (eq? (car fs) frame))))
-
-  ;; Code entered as an owner: the frame is popped when the code is left by
-  ;; a return, a raise or a jump, and kept while the loop switches the task
-  ;; out at a pause and back in. A jump back into the code passes the check
-  ;; again, and raises &unloaded once the owner's unload has begun.
-  ;; refused runs, outside any frame, when that unload had begun at entry.
-  ;; A task's winders here make calls, so they are critical: a request
-  ;; landing between a wind's push or pop and the frame's would leave the
-  ;; frame behind. Code outside a task gets no request.
-  (define (call-entered-as owner thunk refused)
-    (let* ([s (this-thread)] [t (thread-state-task s)])
-      (enter-as s t owner (current-exception-state) thunk refused)))
-
-  (define (enter-as s t owner state thunk refused)
-    (if t
-        (let ([frame (make-owner-frame owner state)] [entry 'new])
-          (dynamic-wind #t
-            (lambda ()
-              (case entry
-                [(new) (set! entry (if (push-frame! s t frame) 'in 'refused))]
-                [(refused) (void)]
-                [else
-                 (unless (or (task-switching? t) (innermost? t frame) (push-frame! s t frame))
-                   (current-exception-state state)
-                   (raise (unloaded-condition 'call-as-owner owner)))]))
-            (lambda () (if (eq? entry 'refused) (refused) (thunk)))
-            (lambda ()
-              (unless (or (eq? entry 'refused) (pausing? t))
-                (pop-frame! s t frame)))))
-        (if (or (eq? owner kernel-owner) (eq? (owner-state owner) 'loaded))
-            (let ([outer (thread-state-frames s)])
-              (dynamic-wind
-                (lambda () (thread-state-frames-set! s (cons (make-owner-frame owner #f) outer)))
-                thunk
-                (lambda () (thread-state-frames-set! s outer))))
-            (refused))))
-
-  ;; Back in the code that called an advised procedure: its owner was
-  ;; checked when that code was entered, so the frame goes on unchecked;
-  ;; state is that code's exception state, under which &unloaded comes out.
-  (define (call-as-caller owner state thunk)
-    (let* ([s (this-thread)] [t (thread-state-task s)])
-      (if t
-          (let ([frame (make-owner-frame owner state)] [in? #f])
-            (dynamic-wind #t
-              (lambda ()
-                (unless (and in? (or (task-switching? t) (innermost? t frame)))
-                  (with-frames-lock s t (task-frames-set! t (cons frame (task-frames t)))))
-                (set! in? #t))
-              thunk
-              (lambda ()
-                (unless (pausing? t)
-                  (pop-frame! s t frame)))))
-          (let ([outer (thread-state-frames s)])
-            (dynamic-wind
-              (lambda () (thread-state-frames-set! s (cons (make-owner-frame owner #f) outer)))
-              thunk
-              (lambda () (thread-state-frames-set! s outer)))))))
-
-  (define (call-as-owner owner thunk)
-    (unless (owner? owner) (assertion-violation 'call-as-owner "not an owner" owner))
-    (unless (procedure? thunk) (assertion-violation 'call-as-owner "not a procedure" thunk))
-    (call-entered-as owner thunk (lambda () (raise (unloaded-condition 'call-as-owner owner)))))
-
-  (define (task-in-code-of? t o)
-    (exists (lambda (f) (eq? (owner-frame-owner f) o)) (task-frames t)))
-
-  ;; A module's body runs in the loading task as its instance. Its code is
-  ;; Chez's library body, which no winder can wrap, so a body left without
-  ;; reaching its end is dropped by whoever sees it go: its own exception
-  ;; handler for a raise, finish! for a task that ended inside it. drop
-  ;; unloads the instance.
+  ;; A module's body runs in the loading task as its module. Its code is
+  ;; Chez's library body, which no winder can wrap, so the load that ran it
+  ;; drops a body left without reaching its end, as finish! does for a task
+  ;; that ended inside one.
   (define-record-type running-body
     (nongenerative)
     (sealed #t)
-    (fields name instance task frame outer-state drop))
+    (fields name task outer-acting outer-state drop guarded?))
+
+  (define running-bodies '())
+
+  (define (body-running)
+    (and (pair? running-bodies) (running-body-name (car running-bodies))))
+
+  (define (running-body-records) running-bodies)
+
+  (define (acting-set! t name)
+    (if t (task-acting-set! t name) (thread-state-acting-set! main-state name)))
 
   ;; The body's handler is the last its own code reaches, so it sees only a
-  ;; raise that leaves the body; &unloaded for the instance is raised under
-  ;; it too.
-  (define (begin-body! instance name drop)
+  ;; raise that leaves the body. guarded?: the load that runs the body
+  ;; drops it if it is left; Chez also runs a body when code refers to the
+  ;; variable of a module not yet loaded, outside any load. There the body
+  ;; is dropped where it raises, before the code it called is left.
+  (define (begin-body! name drop guarded?)
     (let* ([t (thread-state-task main-state)]
            [outer-state (current-exception-state)]
            [b #f]
-           [state (with-exception-handler (lambda (c) (body-raised b c)) current-exception-state)]
-           [frame (make-owner-frame instance state)])
-      (set! b (make-running-body name instance t frame outer-state drop))
+           [state (with-exception-handler (lambda (c) (body-raised b c)) current-exception-state)])
+      (set! b (make-running-body name t (if t (task-acting t) (thread-state-acting main-state)) outer-state drop guarded?))
       (kernel-section main-state
         (set! running-bodies (cons b running-bodies))
-        (if t
-            (with-task-lock t (task-frames-set! t (cons frame (task-frames t))))
-            (thread-state-frames-set! main-state (cons frame (thread-state-frames main-state)))))
+        (acting-set! t name))
       (current-exception-state state)
       b))
 
-  ;; Chez's invoke unwinds out of a failed body before it raises again,
-  ;; so the body's frame is gone when the raise is reported. The body
-  ;; notes the instance it was raised in, the innermost first, until the
-  ;; load that ran it is left; a handler may report the raise with more
-  ;; conditions added.
+  ;; Chez's invoke unwinds out of a failed body before it raises again, so
+  ;; the raise is reported outside the body. The body notes the module it
+  ;; was raised in, the innermost first, until the load that ran it is
+  ;; left; a handler may report the raise with more conditions added.
   (define raised-in-body (make-thread-parameter #f))
 
   ;; Setting a thread parameter takes Chez's global thread mutex, and every
@@ -1139,58 +906,43 @@
 
   (define (body-raised b c)
     (cond
-      [(and (not (warning-only? c)) (body-live? b))
-       (drop-body! b)
-       (unless (raised-in c) (raised-in-body (cons c (running-body-instance b))))
+      [(and (not (warning-only? c)) (memq b running-bodies))
+       (unless (raised-in c) (raised-in-body (cons c (running-body-name b))))
+       (unless (running-body-guarded? b) (drop-body! b))
        (raise c)]
       [else (raise-continuable c)]))
+
+  (define (end-body! b)
+    (kernel-section main-state
+      (set! running-bodies (remq b running-bodies))
+      (acting-set! (running-body-task b) (running-body-outer-acting b))))
 
   (define (finish-body! b)
     (end-body! b)
     (current-exception-state (running-body-outer-state b)))
 
-  (define (body-live? b) (and (memq b running-bodies) #t))
-
-  (define (end-body! b)
-    (let ([t (running-body-task b)] [frame (running-body-frame b)])
-      (kernel-section main-state
-        (set! running-bodies (remq b running-bodies))
-        (if t
-            (with-task-lock t (task-frames-set! t (remove-frame frame (task-frames t))))
-            (thread-state-frames-set! main-state (remove-frame frame (thread-state-frames main-state)))))))
-
-  ;; Requests wait, so a stop cannot leave the body ended and its instance
-  ;; loaded.
+  ;; Requests wait, so a stop cannot leave the body ended and its module
+  ;; not marked.
   (define (drop-body! b)
     (kernel-section main-state
-      (when (body-live? b)
+      (when (memq b running-bodies)
         (end-body! b)
-        ((running-body-drop b) (running-body-instance b)))))
+        ((running-body-drop b) (running-body-name b)))))
+
+  (define (drop-bodies-since! outer)
+    (for-each (lambda (b) (unless (memq b outer) (drop-body! b))) running-bodies))
 
   (define (drop-bodies-of! t)
     (for-each (lambda (b) (when (eq? (running-body-task b) t) (drop-body! b))) running-bodies))
 
-  ;; Step 1 of an unload: every task inside the owner's code gets
-  ;; &unloaded. The owner is marked unloading before any task's lock is
-  ;; taken, so an entry after the scan of its task finds it.
-  (define (mark-unloading-code! o)
-    (for-each
-      (lambda (t)
-        (when (with-task-lock t
-                (and (not (eq? (task-state t) 'done))
-                     (task-in-code-of? t o)
-                     (begin (unless (task-unloaded t) (task-unloaded-set! t o)) #t)))
-          (wake-for-request! t)))
-      (live-tasks)))
-
   (define waiters-mutex (make-mutex))
-  (define unload-waiters '())
+  (define end-waiters '())
 
-  (define (add-unload-waiter! resume)
-    (with-kernel-mutex waiters-mutex (set! unload-waiters (cons resume unload-waiters))))
+  (define (add-end-waiter! resume)
+    (with-kernel-mutex waiters-mutex (set! end-waiters (cons resume end-waiters))))
 
-  (define (notify-unload-waiters!)
-    (let ([ws (with-kernel-mutex waiters-mutex (let ([ws unload-waiters]) (set! unload-waiters '()) ws))])
+  (define (notify-end-waiters!)
+    (let ([ws (with-kernel-mutex waiters-mutex (let ([ws end-waiters]) (set! end-waiters '()) ws))])
       (for-each (lambda (resume) (resume void)) ws)))
 
   ;;; Spawning
@@ -1209,9 +961,6 @@
 
   (define (spawn-kernel-task proc)
     (spawn-task* proc kernel-owner 'kernel #f))
-
-  (define (spawn-cleanup-task owner proc)
-    (spawn-task* proc owner 'cleanup #f))
 
   ;;; Frames of a paused task, as data
 
@@ -1239,14 +988,7 @@
   (define leaving-to-exit #f)
   (define exiting-task #f)
   (define raised-leaving '())
-  (define unloading-for-exit? #f)
-  (define exit-runner (lambda (arguments) (apply chez:exit arguments)))
-
-  (define (set-exit-runner! runner) (set! exit-runner runner))
-
-  (define (begin-exit-unloading!) (set! unloading-for-exit? #t))
-
-  (define (exit-unloading?) unloading-for-exit?)
+  (define exiting? #f)
 
   (define (exit . arguments)
     (let* ([s (this-thread)] [t (thread-state-task s)])
@@ -1254,7 +996,7 @@
         [(not (thread-state-main? s))
          (enqueue! (lambda () (apply exit arguments)))
          (when t ((task-escape t) (list 'returned '())))]
-        [unloading-for-exit?
+        [exiting?
          (when t (task-ended! t 'returned '()))]
         [t
          (unless leaving-to-exit
@@ -1274,14 +1016,15 @@
 
   ;; exit-anyway? is asked in a task, so that its advice can wait for the
   ;; user's answer. Then the batch exit was called in ends before anything
-  ;; stops or unloads, so batch-ended's advice sees what the batch changed.
+  ;; stops or runs an exit action, so batch-ended's advice sees what the
+  ;; batch changed.
   ;; The loop, not that task, goes on with the exit once the task has ended,
   ;; so a cancel or a stop that ends it cannot drop the exit.
   (define exit-batch #f)
 
   (define (start-exit! arguments raised)
     (cond
-      [unloading-for-exit? (void)]
+      [exiting? (void)]
       [exit-batch (stop-task (car exit-batch))]
       [(null? raised)
        (set! batch-ran? #f)
@@ -1292,7 +1035,7 @@
        (spawn-kernel-task
          (lambda (restore)
            (when (and (for-all (lambda (c) (exit-anyway? c)) raised)
-                      (not (or unloading-for-exit? exit-batch)))
+                      (not (or exiting? exit-batch)))
              (set! exit-batch (cons (spawn-kernel-task end-exiting-batch) arguments)))))]))
 
   (define (end-exiting-batch restore) (batch-ended))
@@ -1300,7 +1043,43 @@
   (define (exit-batch-ended!)
     (let ([arguments (cdr exit-batch)])
       (set! exit-batch #f)
-      (exit-runner arguments)))
+      (set! exiting? #t)
+      (stop-main-tasks!)
+      (spawn-kernel-task (lambda (restore) (run-exit-actions! arguments)))))
+
+  (define (wait-until done?)
+    (let loop ()
+      (unless (done?)
+        (suspend
+          (lambda (resume)
+            (let ([fired (box #f)])
+              (define (fire _) (when (box-cas! fired #f #t) (resume void)))
+              (add-end-waiter! fire)
+              (when (done?) (fire void)))))
+        (loop))))
+
+  ;; Once the stopped tasks have ended, the exit actions run, the highest
+  ;; ranked owner's first, so a module's run before those of its imports;
+  ;; each runs in a task of its own, which may pause. Tasks on threads
+  ;; of their own stop last, since an exit action may wait on one.
+  (define (run-exit-actions! arguments)
+    (wait-until
+      (lambda ()
+        (not (exists (lambda (t) (and (eq? (task-kind t) 'normal) (not (task-thread t)))) (live-tasks)))))
+    (for-each
+      (lambda (owner)
+        (for-each (lambda (action) (run-cleanup! owner action)) (hashtable-ref exit-actions owner '())))
+      (list-sort (lambda (a b) (owner<? b a)) (vector->list (hashtable-keys exit-actions))))
+    (let ([threads (filter task-thread (live-tasks))])
+      (for-each stop-task threads)
+      (for-each join-task threads))
+    (finish-exit! arguments))
+
+  (define (run-cleanup! owner thunk)
+    (let ([t (spawn-task* (lambda (restore) (thunk)) owner 'cleanup #f)])
+      (set! running-cleanup t)
+      (join-task t)
+      (set! running-cleanup #f)))
 
   ;; While a stop or exit unwinds a task, each winder's raise is taken
   ;; where it happens, as Emacs catches the error of each kill-emacs-hook
@@ -1329,14 +1108,22 @@
           (stop-task t)))
       (live-tasks)))
 
+  ;; The program starts again only once Chez has ended, since only then
+  ;; has every exit action run and every port been flushed.
+  (define restart-marker (string->uninterned-symbol "restart"))
+
+  (define (restart) (exit restart-marker))
+
   (define (finish-exit! arguments)
     (fresh-line (current-output-port))
     (flush-output-port (current-output-port))
-    (apply chez:exit arguments))
+    (if (and (pair? arguments) (eq? (car arguments) restart-marker))
+        (begin
+          ((foreign-procedure "tuna_request_restart" () void))
+          (chez:exit 0))
+        (apply chez:exit arguments)))
 
   (define running-cleanup #f)
-
-  (define (stop-running-cleanup! t) (set! running-cleanup t))
 
   (define (take-signal! sig)
     ((foreign-procedure "tuna_take_signal" (int) int) sig))
@@ -1362,23 +1149,19 @@
   ;; A further stop skips the winder a first stop left running.
   (define (interrupt-exit!)
     (cond
-      [unloading-for-exit?
+      [exiting?
        (let ([t running-cleanup]) (when t (stop-task t)))
        (for-each stop-task (filter task-stopping? (live-tasks)))
        #t]
       [exit-batch => (lambda (b) (stop-task (car b)) #t)]
       [else #f]))
 
-  ;; Each signal's registrations, newest first, so a take-back gives the
-  ;; signal back to the registration it replaced. Tuna's handler stays
-  ;; installed once a signal is first registered, so the signal keeps its
-  ;; key, and a signal no registration takes is ignored.
   (define signal-handlers (make-eqv-hashtable))
 
   (define (handle-signal! sig)
     (cond
       [(and (fx= sig 2) (interrupt-exit!)) (void)]
-      [(find (lambda (entry) (eq? (owner-state (car entry)) 'loaded)) (hashtable-ref signal-handlers sig '()))
+      [(hashtable-ref signal-handlers sig #f)
        => (lambda (entry) (spawn-task* (lambda (restore) ((cdr entry) sig)) (car entry) 'normal #f))]
       [(fx= sig 2) (exit)]))
 
@@ -1386,40 +1169,30 @@
     (unless (fixnum? sig) (assertion-violation 'register-signal-handler "not a signal number" sig))
     (unless (procedure? handler) (assertion-violation 'register-signal-handler "not a procedure" handler))
     (check-main-thread 'register-signal-handler)
-    (let* ([owner (changing-owner 'register-signal-handler)] [entry (cons owner handler)])
+    (let ([owner (changing-owner 'register-signal-handler)])
       (kernel-section (this-thread)
         (unless (or (fx= sig 2) (hashtable-contains? signal-handlers sig))
           (take-signal! sig))
-        (hashtable-set! signal-handlers sig
-          (cons entry (remp (lambda (e) (eq? (car e) owner)) (hashtable-ref signal-handlers sig '()))))
-        (record-change! owner 'signal-handler sig #f
-          (lambda () (hashtable-set! signal-handlers sig (remq entry (hashtable-ref signal-handlers sig '()))))))
+        (hashtable-set! signal-handlers sig (cons owner handler)))
       (void)))
 
   ;;; Changeable definitions
 
   ;; The value a name exports is one wrapper procedure, made at its first
   ;; definition and kept for the life of the process, so a value held
-  ;; elsewhere follows every change. definer: the instance whose definition
-  ;; is the base, or the last one once it unloaded.
+  ;; elsewhere follows every change. advice: (owner . procedure), the
+  ;; newest first and outermost, as Emacs's nadvice orders it.
   (define-record-type definition
     (nongenerative)
     (sealed #t)
-    (fields symbol (mutable definer) (mutable procedure) (mutable doc) (mutable layers) gate)
+    (fields symbol (mutable definer) (mutable procedure) (mutable doc) (mutable override) (mutable advice) gate)
     (protocol
       (lambda (new)
-        (lambda (symbol gate) (new symbol #f #f #f '() gate)))))
-
-  (define-record-type layer
-    (nongenerative)
-    (sealed #t)
-    (fields owner kind holder sequence change))
-
-  (define (layer-procedure l)
-    (if (eq? (layer-kind l) 'advice-removal) (car (layer-holder l)) (layer-holder l)))
+        (lambda (symbol gate) (new symbol #f #f #f #f '() gate)))))
 
   (define definitions (make-eq-hashtable))
-  (define next-sequence 0)
+
+  (define module-definition-table (make-eq-hashtable))
 
   (define (changeable? v)
     (and (wrapper-procedure? v) (definition? (wrapper-procedure-data v))))
@@ -1429,130 +1202,54 @@
       (assertion-violation who "not a changeable procedure" v))
     (wrapper-procedure-data v))
 
-  (define (definition-symbol-of v) (definition-symbol (definition-of 'definition-symbol v)))
-
   (define (changeable-definer v) (definition-definer (definition-of 'changeable-definer v)))
 
   (define (definition-wrapper symbol) (hashtable-ref definitions symbol #f))
 
-  (define (base-procedure d)
-    (or (definition-procedure d)
-        (lambda arguments
-          (let* ([o (definition-definer d)]
-                 [latest (hashtable-ref latest-module-instances (owner-name o) o)])
-            (raise (condition (make-unloaded o) (make-who-condition (definition-symbol d))
-                     (make-message-condition
-                       (format (if (eq? (owner-state latest) 'loaded) "module ~s no longer defines it" "module ~s is unloaded")
-                               (owner-name o)))))))))
-
-  (define (live-layer? l)
-    (let ([o (layer-owner l)])
-      (and (eq? (owner-state o) 'loaded)
-           (not (and (eq? (layer-kind l) 'advice-removal) (bwp-object? (car (layer-holder l))))))))
-
-  (define (layer<? a b)
-    (let ([ra (owner-rank (layer-owner a))] [rb (owner-rank (layer-owner b))])
-      (or (< ra rb) (and (= ra rb) (fx< (layer-sequence a) (layer-sequence b))))))
-
-  ;; One argument is the common case, so the layers' procedures make no
-  ;; list for it.
-  (define (enter-override l inner)
-    (let ([owner (layer-owner l)] [p (layer-holder l)])
-      (case-lambda
-        [(a) (call-entered-as owner (lambda () (p a)) (lambda () (inner a)))]
-        [arguments
-         (call-entered-as owner
-           (lambda () (apply p arguments))
-           (lambda () (apply inner arguments)))])))
-
-  ;; The advice runs as its owner and its next as the code that called the
-  ;; procedure, so the layers below and the definition never take the
-  ;; advice's owner for their caller's.
-  (define (enter-advice l inner)
-    (let ([owner (layer-owner l)] [p (layer-holder l)])
-      (define (next-as-caller caller state)
-        (case-lambda
-          [(x) (call-as-caller caller state (lambda () (inner x)))]
-          [arguments (call-as-caller caller state (lambda () (apply inner arguments)))]))
-      (case-lambda
-        [(a)
-         (let* ([s (this-thread)] [t (thread-state-task s)] [caller (owner-acted-for s t)]
-                [state (current-exception-state)])
-           (enter-as s t owner state
-             (lambda () (p (next-as-caller caller state) a))
-             (lambda () (inner a))))]
-        [arguments
-         (let* ([s (this-thread)] [t (thread-state-task s)] [caller (owner-acted-for s t)]
-                [state (current-exception-state)])
-           (enter-as s t owner state
-             (lambda () (apply p (next-as-caller caller state) arguments))
-             (lambda () (apply inner arguments))))])))
-
-  (define (base-caller d)
+  ;; One argument is the common case, so advice makes no list for it.
+  (define (advised advice inner)
     (case-lambda
-      [(a) ((base-procedure d) a)]
-      [arguments (apply (base-procedure d) arguments)]))
+      [(a) (advice inner a)]
+      [arguments (apply advice inner arguments)]))
 
-  ;; The callee: the definition, or the highest-ranked override (the
-  ;; definition when that is a removal), under the advice no removal hides,
-  ;; the highest outermost. Under layers the base is read when called, so a
-  ;; next in flight never runs an unloaded instance's definition.
   (define (retarget! w)
     (let* ([d (wrapper-procedure-data w)]
-           [layers (filter live-layer? (definition-layers d))]
-           [overrides (filter (lambda (l) (memq (layer-kind l) '(override override-removal))) layers)]
-           [top (and (pair? overrides)
-                     (fold-left (lambda (best l) (if (layer<? best l) l best)) (car overrides) (cdr overrides)))]
-           [removals (filter (lambda (l) (eq? (layer-kind l) 'advice-removal)) layers)]
-           [advice (list-sort layer<?
-                     (filter (lambda (l)
-                               (and (eq? (layer-kind l) 'advice)
-                                    (not (exists (lambda (r)
-                                                   (and (eq? (car (layer-holder r)) (layer-holder l))
-                                                        (owner<? (layer-owner l) (layer-owner r))))
-                                                 removals))))
-                             layers))]
-           [override (and top (eq? (layer-kind top) 'override) top)]
-           [chain (if (and (not override) (null? advice))
-                      (base-procedure d)
-                      (fold-left (lambda (inner l) (enter-advice l inner))
-                        (if override
-                            (enter-override override (base-caller d))
-                            (base-caller d))
-                        advice))])
+           [override (definition-override d)]
+           [chain (fold-right (lambda (a inner) (advised (cdr a) inner))
+                    (if override (cdr override) (definition-procedure d))
+                    (definition-advice d))])
       (set-wrapper-procedure-procedure! w (if (definition-gate d) ((definition-gate d) chain) chain))))
-
-  (define (retarget-changed! o)
-    (for-each
-      (lambda (c) (when (memq (change-kind c) '(advice override removal)) (retarget! (change-thing c))))
-      (owner-changes o)))
 
   ;; Chez names a procedure after the variable it is first bound to, so the
   ;; wrapper's own name is the definition's symbol, for errors and samples.
+  ;; Mask -1: an arity-checking wrapper would refuse calls after a
+  ;; redefinition that changes the arity.
+  (define (make-changeable-wrapper symbol)
+    (make-wrapper-procedure void -1 (make-definition symbol #f)))
+
   (define (new-wrapper symbol gate)
     (let ([w (make-wrapper-procedure void -1 (make-definition symbol gate))])
       (hashtable-set! definitions symbol w)
       w))
 
-  ;; Mask -1: an arity-checking wrapper would refuse calls after a
-  ;; redefinition that changes the arity.
-  (define (define-changeable! owner symbol procedure doc)
-    (kernel-section (this-thread) (define-changeable* owner symbol procedure doc)))
-
-  (define (define-changeable* owner symbol procedure doc)
-    (let* ([w (or (hashtable-ref definitions symbol #f) (new-wrapper symbol #f))]
-           [d (wrapper-procedure-data w)])
-      (unless (eq? (definition-definer d) owner)
-        (record-change! owner 'define w symbol
-          (lambda ()
-            (when (eq? (definition-definer d) owner)
-              (definition-procedure-set! d #f)
-              (retarget! w)))))
-      (definition-definer-set! d owner)
-      (definition-procedure-set! d procedure)
-      (definition-doc-set! d doc)
-      (retarget! w)
-      w))
+  ;; made: a wrapper from make-changeable-wrapper, for a name not yet
+  ;; defined, which code evaluated before the definition may already hold.
+  (define define-changeable!
+    (case-lambda
+      [(owner symbol procedure doc) (define-changeable! owner symbol procedure doc #f)]
+      [(owner symbol procedure doc made)
+       (kernel-section (this-thread)
+         (let* ([w (or (hashtable-ref definitions symbol #f)
+                       (and made (begin (hashtable-set! definitions symbol made) made))
+                       (new-wrapper symbol #f))]
+                [d (wrapper-procedure-data w)])
+           (unless (eq? (definition-definer d) owner)
+             (definition-definer-set! d owner)
+             (hashtable-update! module-definition-table owner (lambda (ds) (cons (cons symbol w) ds)) '()))
+           (definition-procedure-set! d procedure)
+           (definition-doc-set! d doc)
+           (retarget! w)
+           w))]))
 
   (define (kernel-define! symbol procedure gate)
     (let* ([w (new-wrapper symbol gate)] [d (wrapper-procedure-data w)])
@@ -1561,107 +1258,63 @@
       (retarget! w)
       w))
 
-  (define (set-definition-documentation! w doc)
-    (definition-doc-set! (wrapper-procedure-data w) doc))
+  (define (module-definitions name)
+    (unless (owner-name? name) (assertion-violation 'module-definitions "not a module name" name))
+    (let ([e (hashtable-ref owners name #f)])
+      (if e (reverse (hashtable-ref module-definition-table (car e) '())) '())))
 
-  ;; A layer leaves with its owner's change, which an unload takes back.
-  (define (add-layer! who w kind holder detail)
-    (check-main-thread who)
-    (let* ([owner (changing-owner who)] [d (wrapper-procedure-data w)])
-      (set! next-sequence (fx+ next-sequence 1))
-      (letrec* ([change (record-change! owner (if (memq kind '(advice-removal override-removal)) 'removal kind)
-                          w detail (lambda () (drop-layer! d l)))]
-                [l (make-layer owner kind holder next-sequence change)])
-        (definition-layers-set! d (cons l (definition-layers d)))
-        (retarget! w))))
+  (define-syntax changing-definition
+    (syntax-rules ()
+      [(_ who p d e1 e2 ...)
+       (let ([d (definition-of who p)])
+         (check-main-thread who)
+         (kernel-section (this-thread) e1 e2 ... (retarget! p))
+         (void))]))
 
-  (define (drop-layer! d l)
-    (definition-layers-set! d (remq l (definition-layers d))))
-
-  (define (drop-own! owner d matching?)
-    (for-each
-      (lambda (l)
-        (when (and (eq? (layer-owner l) owner) (matching? l))
-          (forget-change! owner (layer-change l))
-          (drop-layer! d l)))
-      (definition-layers d)))
-
-  (define (same-advice? advice)
-    (lambda (l)
-      (and (memq (layer-kind l) '(advice advice-removal)) (eq? (layer-procedure l) advice))))
-
+  ;; Adding advice again moves it outermost, as nadvice does.
   (define (advice-add! p advice)
-    (let ([d (definition-of 'advice-add! p)])
-      (unless (procedure? advice) (assertion-violation 'advice-add! "not a procedure" advice))
-      (let ([owner (changing-owner 'advice-add!)])
-        (check-main-thread 'advice-add!)
-        (kernel-section (this-thread)
-        (unless (exists (lambda (l) (and (eq? (layer-owner l) owner) (eq? (layer-kind l) 'advice)
-                                         (eq? (layer-holder l) advice)))
-                        (definition-layers d))
-          (drop-own! owner d (same-advice? advice))
-          (add-layer! 'advice-add! p 'advice advice advice))))))
+    (unless (procedure? advice) (assertion-violation 'advice-add! "not a procedure" advice))
+    (let ([owner (changing-owner 'advice-add!)])
+      (changing-definition 'advice-add! p d
+        (definition-advice-set! d
+          (cons (cons owner advice) (remp (lambda (a) (eq? (cdr a) advice)) (definition-advice d)))))))
 
   (define (advice-remove! p advice)
-    (let ([d (definition-of 'advice-remove! p)])
-      (unless (procedure? advice) (assertion-violation 'advice-remove! "not a procedure" advice))
-      (let ([owner (changing-owner 'advice-remove!)])
-        (check-main-thread 'advice-remove!)
-        (kernel-section (this-thread)
-          (drop-own! owner d (same-advice? advice))
-          (let ([holder (weak-cons advice #f)])
-            (add-layer! 'advice-remove! p 'advice-removal holder holder))))))
-
-  (define (override-layer? l) (memq (layer-kind l) '(override override-removal)))
+    (unless (procedure? advice) (assertion-violation 'advice-remove! "not a procedure" advice))
+    (changing-definition 'advice-remove! p d
+      (definition-advice-set! d (remp (lambda (a) (eq? (cdr a) advice)) (definition-advice d)))))
 
   (define (override-set! p replacement)
-    (let ([d (definition-of 'override-set! p)])
-      (unless (procedure? replacement) (assertion-violation 'override-set! "not a procedure" replacement))
-      (let ([owner (changing-owner 'override-set!)])
-        (check-main-thread 'override-set!)
-        (kernel-section (this-thread)
-          (drop-own! owner d override-layer?)
-          (add-layer! 'override-set! p 'override replacement #f)))))
+    (unless (procedure? replacement) (assertion-violation 'override-set! "not a procedure" replacement))
+    (let ([owner (changing-owner 'override-set!)])
+      (changing-definition 'override-set! p d
+        (definition-override-set! d (cons owner replacement)))))
 
   (define (override-remove! p)
-    (let ([d (definition-of 'override-remove! p)])
-      (let ([owner (changing-owner 'override-remove!)])
-        (check-main-thread 'override-remove!)
-        (kernel-section (this-thread)
-          (drop-own! owner d override-layer?)
-          (add-layer! 'override-remove! p 'override-removal #f #f)))))
+    (changing-definition 'override-remove! p d
+      (definition-override-set! d #f)))
 
   (define (definition-changes p)
-    (let* ([d (definition-of 'definition-changes p)] [definer (definition-definer d)])
+    (let* ([d (definition-of 'definition-changes p)] [override (definition-override d)])
       (append
-        (map (lambda (l)
-               (list (layer-owner l)
-                     (case (layer-kind l)
-                       [(advice-removal override-removal) 'removal]
-                       [else (layer-kind l)])
-                     (and (memq (layer-kind l) '(advice advice-removal)) (layer-procedure l))))
-             (list-sort (lambda (a b) (fx> (layer-sequence a) (layer-sequence b)))
-                        (filter live-layer? (definition-layers d))))
-        (if definer (list (list definer 'define #f)) '()))))
+        (map (lambda (a) (list (car a) 'advice (cdr a))) (definition-advice d))
+        (if override (list (list (car override) 'override #f)) '())
+        (list (list (definition-definer d) 'define #f)))))
 
   (define (definition-documentation p)
     (definition-doc (definition-of 'definition-documentation p)))
-
-  (define (take-back-definitions! o)
-    (for-each (lambda (c) ((change-undo c))) (owner-changes o))
-    (owner-changes-set! o '()))
 
   ;;; The kernel's own changeable procedures
 
   (define (do-nothing) (void))
 
   ;; A report names the owner the raising code acted for, which advice on
-  ;; report, entered as its own owner, would otherwise stand in for.
+  ;; report that acts as its own owner would otherwise stand in for.
   (define reporting-owner (make-thread-parameter #f))
 
   (define (write-report c)
     (let ([o (or (reporting-owner) (current-owner))])
-      (write-condition c (and o (eq? (owner-kind o) 'module) (owner-name o)))))
+      (write-condition c (and o (module-owner? o) o))))
 
   (define (report-owner) (reporting-owner))
 
@@ -1673,8 +1326,7 @@
   (define report (kernel-define! 'report write-report as-reported))
   (define tick (kernel-define! 'tick do-nothing #f))
   (define batch-ended (kernel-define! 'batch-ended do-nothing #f))
-  (define module-loaded (kernel-define! 'module-loaded (lambda (instance) (void)) #f))
-  (define owner-unloading (kernel-define! 'owner-unloading (lambda (owner) (void)) #f))
+  (define module-loaded (kernel-define! 'module-loaded (lambda (name) (void)) #f))
   (define exit-anyway? (kernel-define! 'exit-anyway? (lambda (c) #t) #f))
 
   ;; A cancel that lands in report's advice is the task's, not a failure
@@ -1711,6 +1363,4 @@
   (record-writer (record-type-descriptor task)
     (lambda (t p wr) (display "#<task>" p)))
 
-  (record-writer (record-type-descriptor owner)
-    (lambda (o p wr) (format p "#<owner ~s ~a>" (owner-name o) (owner-number o))))
 )

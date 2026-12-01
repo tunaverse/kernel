@@ -36,20 +36,14 @@
 
 (define (load-named name) (load-module! name))
 
-(define (owner-of name) (module-owner name))
-
 (define (write-module! name text)
   (let ([path (string-append (getenv "HOME") "/.config/tuna/lib/" name ".sls")])
     (when (file-exists? path) (delete-file path))
     (call-with-output-file path (lambda (p) (put-string p text)))))
 
-;; A test changes things only as an owner of its own, since the kernel
-;; makes no change itself.
-(define as-test-owner
-  (let ([owner #f])
-    (lambda (thunk)
-      (unless (and owner (owner-live? owner)) (set! owner (make-owner '(test))))
-      (call-as-owner owner thunk))))
+;; A test changes things as an owner of its own, so its changes are told
+;; from those of the modules it loads.
+(define (as-test-owner thunk) (call-as-owner '(test) thunk))
 
 (define (test-owner) (as-test-owner current-owner))
 
@@ -251,82 +245,7 @@
       (check-equal? #t seen))
     (as-test-owner (lambda () (advice-remove! report quiet)))))
 
-(test "an unloaded module leaves no task, thread or code of its own running"
-  (write-module! "stale"
-    (string-append
-      "#!tuna\n"
-      "(define log '())\n"
-      "(define (note! x) (set! %log (cons x %log)))\n"
-      "(define %log '())\n"
-      "(define (entries) %log)\n"
-      "(define (enter wait) (wait))\n"
-      "(spawn-task (lambda (restore) (let loop () (suspend (lambda (resume) (resume void))) (loop))))\n"
-      "(spawn-task (lambda (restore) (suspend (lambda (resume) (void)))))\n"
-      "(fork-task (lambda (restore) (let loop () (loop))))\n"))
-  (let* ([stale (load-named '(stale))]
-         [enter (eval 'stale:enter (environment '(stale)))]
-         [outcome #f]
-         [caller (spawn-task
-                   (lambda (restore)
-                     (set! outcome
-                       (guard (c [(unloaded? c) (list 'unloaded (owner-name (unloaded-owner c)))])
-                         (call-as-owner stale
-                           (lambda () (enter (lambda () (suspend (lambda (resume) (void)))))))))))])
-    (pause-ms 5)
-    (let ([own (filter (lambda (t) (eq? (task-owner t) stale)) (live-tasks))])
-      (check-equal? 3 (length own))
-      (unload-owner! stale)
-      (check (not (owner-live? stale)))
-      (check (for-all done? own))
-      (check (not (exists (lambda (t) (eq? (task-owner t) stale)) (live-tasks))))
-      (test-runner:wait-until (lambda () outcome))
-      (check-equal? '(unloaded (stale)) outcome)
-      (check-equal? 'returned (car (ended caller))))))
-
-(test "an unload's actions run while its threads still run, so the last write lands"
-  (write-module! "writer"
-    (string-append
-      "#!tuna\n"
-      "(define %m (make-mutex))\n"
-      "(define %c (make-condition))\n"
-      "(define %queue (box '()))\n"
-      "(define %finish (box #f))\n"
-      "(define (%write! x) (putprop 'kernel-test 'written (cons x (getprop 'kernel-test 'written '()))))\n"
-      "(define (put! x) (with-mutex %m (set-box! %queue (append (unbox %queue) (list x))) (condition-signal %c)))\n"
-      "(define %thread\n"
-      "  (fork-task\n"
-      "    (lambda (restore)\n"
-      "      (let loop ()\n"
-      "        (let ([x (with-mutex %m\n"
-      "                   (let wait ()\n"
-      "                     (cond\n"
-      "                       [(pair? (unbox %queue)) (let ([x (car (unbox %queue))]) (set-box! %queue (cdr (unbox %queue))) x)]\n"
-      "                       [(unbox %finish) #f]\n"
-      "                       [else (condition-wait %c %m) (wait)])))])\n"
-      "          (when x (sleep (make-time 'time-duration 2000000 0)) (%write! x) (loop)))))))\n"
-      "(on-unload (lambda () (with-mutex %m (set-box! %finish #t) (condition-signal %c)) (join-task %thread)))\n"))
-  (let* ([writer (load-named '(writer))] [env (environment '(writer))]
-         [put! (eval 'writer:put! env)])
-    (for-each put! '(1 2 3 last))
-    (unload-owner! writer)
-    (check-equal? '(last 3 2 1) (getprop 'kernel-test 'written '()))))
-
-(test "a reload of unchanged code gives the value before"
-  (write-module! "base" "#!tuna\n(define (f) 'base)\n")
-  (write-module! "upper" "#!tuna\n(import (base))\n(advice-add! base:f (lambda (next) (list 'upper (next))))\n")
-  (load-named '(upper))
-  (let ([f (eval 'base:f (environment '(base)))])
-    (as-test-owner (lambda () (advice-add! f (lambda (next) (list 'test (next))))))
-    (let ([before (f)])
-      (check-equal? '(test (upper base)) before)
-      (reload-modules! '((base)))
-      (check-equal? before (f))
-      (reload-modules! '((upper)))
-      (check-equal? before (f))
-      (as-test-owner (lambda () (override-remove! f)))
-      (check-equal? before (f)))))
-
-(test "an override counts whatever its owner's rank, and a removal by a higher rank brings the definition back"
+(test "an override replaces the definition until it is removed"
   (write-module! "defines" "#!tuna\n(define (g) 'defined)\n")
   (load-named '(defines))
   (let ([g (eval 'defines:g (environment '(defines)))])
@@ -334,72 +253,24 @@
     (load-named '(overrides))
     (check-equal? 'overridden (g))
     (as-test-owner (lambda () (override-remove! g)))
-    (check-equal? 'defined (g))
-    (reload-modules! '((overrides)))
-    (check-equal? 'defined (g))
-    (unload-owner! (test-owner))
-    (check-equal? 'overridden (g))))
+    (check-equal? 'defined (g))))
 
-(test "under advice, the definition and the inner advice see the procedure's caller, and each advice its owner"
+(test "under advice, the definition and every advice see the procedure's caller"
   (write-module! "recorder" "#!tuna\n(define (who) (current-owner))\n")
   (load-named '(recorder))
   (let ([who (eval 'recorder:who (environment '(recorder)))]
-        [first (make-owner '(advice first))] [second (make-owner '(advice second))] [caller (make-owner '(caller))]
+        [first '(advice first)] [second '(advice second)] [caller '(caller)]
         [seen '()])
     (define (noting name) (lambda (next) (set! seen (cons (list name (current-owner)) seen)) (next)))
     (call-as-owner first (lambda () (advice-add! who (noting 'first))))
     (call-as-owner second (lambda () (advice-add! who (noting 'second))))
     (check-equal? caller (call-as-owner caller who))
-    (check-equal? 2 (length seen))
-    (check (member (list 'first first) seen))
-    (check (member (list 'second second) seen))
-    (for-each unload-owner! (list first second caller))))
-
-;; A call already inside an adviser's code when its unload begins may
-;; raise &unloaded; one that starts once the unload has begun never
-;; enters the adviser's layer, so never raises. The unload action runs
-;; after the unload's first step, so it marks a moment after it.
-(test "a call that starts once an adviser's unload has begun never raises &unloaded"
-  (write-module! "callee" "#!tuna\n(define (h x) (+ x 1))\n")
-  (load-named '(callee))
-  (let ([h (eval 'callee:h (environment '(callee)))] [late (box 0)] [calls (box 0)] [stop? (box #f)]
-        [unloads (make-eq-hashtable)] [m (make-mutex)] [unloads-begun (box 0)])
-    (define (bump! b) (let retry () (let ([n (unbox b)]) (unless (box-cas! b n (+ n 1)) (retry)))))
-    (let ([callers
-           (map (lambda (i)
-                  (fork-task
-                    (lambda (restore)
-                      (let loop ()
-                        (unless (unbox stop?)
-                          (let ([started (unbox unloads-begun)])
-                            (guard (c [(unloaded? c)
-                                       (when (with-mutex m (<= (hashtable-ref unloads (unloaded-owner c) (+ started 1)) started))
-                                         (bump! late))])
-                              (let ([v (h 1)]) (unless (memv v '(2 102)) (error 'race "wrong value" v)))))
-                          (bump! calls)
-                          (loop))))))
-                (iota 3))])
-      (do ([i 0 (+ i 1)]) ((= i 200))
-        (let ([o (make-owner (list 'adviser (string->symbol (number->string i))))])
-          (call-as-owner o
-            (lambda ()
-              (advice-add! h (lambda (next x) (+ 100 (next x))))
-              (on-unload
-                (lambda ()
-                  (let ([n (+ (unbox unloads-begun) 1)])
-                    (with-mutex m (hashtable-set! unloads o n))
-                    (set-box! unloads-begun n))))))
-          (pause-ms 0)
-          (unload-owner! o)))
-      (set-box! stop? #t)
-      (for-each (lambda (t) (check-equal? 'returned (car (ended t)))) callers)
-      (check (> (unbox calls) 0))
-      (check-equal? 0 (unbox late)))))
+    (check-equal? '((second (caller)) (first (caller))) (reverse seen))))
 
 (test "a cancel never leaves a change to a definition half made"
   (write-module! "racer" "#!tuna\n(define (f x) (+ x 1))\n")
   (load-named '(racer))
-  (let ([f (eval 'racer:f (environment '(racer)))] [cancelled 0] [o (make-owner '(racer changer))])
+  (let ([f (eval 'racer:f (environment '(racer)))] [cancelled 0] [o '(racer changer)])
     (define (double f x) (* 2 (f x)))
     (define (plus-10 x) (+ x 10))
     (do ([i 0 (+ i 1)]) ((= i 300))
@@ -417,98 +288,21 @@
         (let-values ([(how detail) (join-task t)])
           (when (eq? how 'cancelled) (set! cancelled (+ cancelled 1))))))
     (check (> cancelled 250))
-    (unload-owner! o)
+    (call-as-owner o (lambda () (advice-remove! f double) (override-remove! f)))
     (check-equal? '(define) (map cadr (definition-changes f)))
     (check-equal? 2 (f 1))))
 
-(test "operations run one at a time, though their clean-up pauses"
-  (write-module! "slow"
-    (string-append
-      "#!tuna\n"
-      "(define (%note! x) (putprop 'kernel-test 'log (cons x (getprop 'kernel-test 'log '()))))\n"
-      "(%note! 'loaded)\n"
-      "(on-unload (lambda () (%note! 'unload-begins) (suspend (lambda (resume) (resume void))) (%note! 'unload-ends)))\n"))
-  (load-named '(slow))
-  (let* ([one (spawn-task (lambda (restore) (reload-modules! '((slow)))))]
-         [two (spawn-task (lambda (restore) (reload-modules! '((slow)))))])
-    (join-task one)
-    (join-task two)
-    (check-equal? '(loaded unload-begins unload-ends loaded unload-begins unload-ends loaded)
-                  (reverse (getprop 'kernel-test 'log '())))))
-
-(test "a call of an operation from a clean-up task raises"
-  (write-module! "cleaner"
-    "#!tuna\n(on-unload (lambda () (putprop 'kernel-test 'cleaner (guard (c [(violation? c) 'refused]) (load-module! '(slow)) 'loaded))))\n")
-  (let ([cleaner (load-named '(cleaner))])
-    (unload-owner! cleaner)
-    (check-equal? 'refused (getprop 'kernel-test 'cleaner #f))))
-
-(test "an owner made again keeps its name's rank, above every module"
-  (let* ([a (make-owner '(made a))])
-    (unload-owner! a)
-    (write-module! "later" "#!tuna\n(define x 1)\n")
-    (load-named '(later))
-    (let ([a2 (make-owner '(made a))])
-      (check (owner<? (owner-of '(later)) a2))
-      (check (not (owner<? a a2)))
-      (check (not (owner<? a2 a)))
-      (unload-owner! a2))))
-
-(test "a module ranks above every module it imports, after a reload that adds an import"
-  (write-module! "early" "#!tuna\n(define (x) 1)\n")
-  (load-named '(early))
-  (write-module! "late" "#!tuna\n(define (y) 2)\n")
-  (load-named '(late))
-  (check (owner<? (owner-of '(early)) (owner-of '(late))))
-  (next-file-tick)
-  (write-module! "early" "#!tuna\n(import (late))\n(define (x) (late:y))\n")
-  (reload-modules! '((early)))
-  (check (owner<? (owner-of '(late)) (owner-of '(early)))))
-
-(test "a body that raises unloads its instance, and a failed reload restores the set"
-  (write-module! "flaky" "#!tuna\n(define (v) 'first)\n")
-  (load-named '(flaky))
-  (let ([v (eval 'flaky:v (environment '(flaky)))] [first (owner-of '(flaky))])
-    (next-file-tick)
-    (write-module! "flaky" "#!tuna\n(define (v) 'second)\n(error 'flaky \"broken body\")\n")
-    (check-raises error? (reload-modules! '((flaky))))
-    (check-equal? 'first (v))
-    (check (owner-live? (owner-of '(flaky))))
-    (check (not (eq? first (owner-of '(flaky)))))))
-
-(test "a module whose import raised on its first load loads with the import's file once that file is fixed"
+(test "a module whose body raised stays failed, and so does a module that imports it, until Tuna restarts"
   (write-module! "fuse" "#!tuna\n(define (x) 1)\n(car '())\n")
   (write-module! "lit" "#!tuna\n(import (fuse))\n(define (y) (fuse:x))\n")
   (check-raises serious-condition? (load-named '(lit)))
-  (check-raises serious-condition? (load-named '(lit)))
   (next-file-tick)
   (write-module! "fuse" "#!tuna\n(define (x) 2)\n")
-  (load-named '(lit))
-  (check-equal? 2 ((eval 'lit:y (environment '(lit)))))
-  (check-equal? 2 ((eval 'fuse:x (environment '(fuse))))))
-
-(test "a module that loaded before loads with its import's fixed file after a load that failed in that import"
-  (write-module! "spark" "#!tuna\n(define (x) 1)\n")
-  (write-module! "flare" "#!tuna\n(import (spark))\n(define (y) (spark:x))\n")
-  (load-named '(flare))
-  (unload-owner! (owner-of '(spark)))
-  (next-file-tick)
-  (write-module! "spark" "#!tuna\n(define (x) 2)\n(car '())\n")
-  (check-raises serious-condition? (load-named '(flare)))
-  (next-file-tick)
-  (write-module! "spark" "#!tuna\n(define (x) 3)\n")
-  (load-named '(flare))
-  (check-equal? 3 ((eval 'flare:y (environment '(flare))))))
-
-(test "a module whose import's import raised on its first load loads with that file once it is fixed"
-  (write-module! "ember" "#!tuna\n(define (x) 1)\n(car '())\n")
-  (write-module! "coal" "#!tuna\n(import (ember))\n(define (y) (ember:x))\n")
-  (write-module! "hearth" "#!tuna\n(import (coal))\n(define (z) (coal:y))\n")
-  (check-raises serious-condition? (load-named '(hearth)))
-  (next-file-tick)
-  (write-module! "ember" "#!tuna\n(define (x) 2)\n")
-  (load-named '(hearth))
-  (check-equal? 2 ((eval 'hearth:z (environment '(hearth))))))
+  (check-equal? "module ~s failed to load; fix it, then restart Tuna"
+    (guard (c [(message-condition? c) (condition-message c)]) (load-named '(lit))))
+  (check-equal? "module ~s failed to load; fix it, then restart Tuna"
+    (guard (c [(message-condition? c) (condition-message c)]) (load-named '(fuse))))
+  (check (not (member '(lit) (loaded-modules)))))
 
 (test "a module whose first load failed to compile loads once its file is fixed"
   (write-module! "typo" "#!tuna\n(define (x) 1)\n(define)\n")
@@ -517,17 +311,6 @@
   (write-module! "typo" "#!tuna\n(define (x) 2)\n")
   (load-named '(typo))
   (check-equal? 2 ((eval 'typo:x (environment '(typo))))))
-
-(test "exit-anyway? and owner-unloading can be advised"
-  (let ([unloading '()] [o (make-owner '(advised))])
-    (define (no next c) #f)
-    (define (note next owner) (set! unloading (cons owner unloading)) (next owner))
-    (as-test-owner (lambda () (advice-add! exit-anyway? no) (advice-add! owner-unloading note)))
-    (check-equal? #f (exit-anyway? (make-message-condition "leaving")))
-    (unload-owner! o)
-    (check (memq o unloading))
-    (as-test-owner (lambda () (advice-remove! exit-anyway? no) (advice-remove! owner-unloading note)))
-    (check-equal? #t (exit-anyway? (make-message-condition "leaving")))))
 
 (test "tasks spawned from many threads all run on the main thread, each thread's in order"
   (let ([seen '()] [threads 4] [spawns 500] [m (make-mutex)])
@@ -592,50 +375,22 @@
         (lambda ()
           (let ([r (list (current-owner)
                          (guard (e [(assertion-violation? e) 'refused]) (spawn-task (lambda (restore) 1)))
-                         (guard (e [(assertion-violation? e) 'refused]) (on-unload void)))])
+                         (guard (e [(assertion-violation? e) 'refused]) (on-exit void)))])
             (with-mutex m (set! outcome r) (set! done #t) (condition-signal c)))))
       (test-runner:wait-until (lambda () (with-mutex m done)))
       (check-equal? '(#f refused refused) outcome))))
 
-(test "an escape or a raise out of code entered as an owner puts back the caller's owner"
-  (let ([o (make-owner '(frames))] [before (current-owner)])
+(test "an escape or a raise out of code run as an owner puts back the caller's owner"
+  (let ([o '(frames)] [before (current-owner)])
     (call/cc (lambda (k) (call-as-owner o (lambda () (k 'escaped)))))
     (check-equal? before (current-owner))
     (guard (c [#t (void)]) (call-as-owner o (lambda () (error 'frames "raised"))))
     (check-equal? before (current-owner))
-    (check-equal? o (call-as-owner o current-owner))
-    (unload-owner! o)
-    (check-raises unloaded? (call-as-owner o void))))
-
-(test "loading, unloading and reloading from a thread that is not a task raise and change nothing"
-  (write-module! "far" "#!tuna\n(define (f) 1)\n")
-  (load-named '(far))
-  (let ([results #f] [m (make-mutex)] [done #f])
-    (chez:fork-thread
-      (lambda ()
-        (let ([r (map (lambda (thunk) (guard (e [(violation? e) 'refused]) (thunk) 'ran))
-                      (list (lambda () (unload-owner! (module-owner '(far))))
-                            (lambda () (reload-modules! '((far))))
-                            (lambda () (load-module! '(stillborn)))))])
-          (with-mutex m (set! results r) (set! done #t)))))
-    (test-runner:wait-until (lambda () (with-mutex m done)))
-    (check-equal? '(refused refused refused) results)
-    (check (owner-live? (module-owner '(far))))))
-
-(test "an owner's changes are listed newest first, and an unload takes them all back"
-  (let ([o (make-owner '(ledger keeper))] [f (begin (write-module! "ledger" "#!tuna\n(define (g) 1)\n") (load-named '(ledger)) (eval 'ledger:g (environment '(ledger))))])
-    (define (a1 next) (next))
-    (define (a2 next) (next))
-    (call-as-owner o (lambda () (advice-add! f a1) (on-unload void) (override-set! f (lambda () 2)) (advice-add! f a2)))
-    (check-equal? '(advice override unload-action advice) (map car (owner-changes o)))
-    (check-equal? '(advice override advice define) (map cadr (definition-changes f)))
-    (call-as-owner o (lambda () (advice-add! f a1)))
-    (check-equal? 4 (length (owner-changes o)))
-    (unload-owner! o)
-    (check-equal? '(define) (map cadr (definition-changes f)))
-    (check-equal? 1 (f))))
+    (check-equal? o (call-as-owner o current-owner))))
 
 (test "changes made on another thread raise and change nothing"
+  (write-module! "ledger" "#!tuna\n(define (g) 'g)\n")
+  (load-named '(ledger))
   (let ([f (eval 'ledger:g (environment '(ledger)))])
     (check-equal? "only the main thread changes owners and modules"
       (let ([o #f])
@@ -644,107 +399,13 @@
     (check-equal? '(define) (map cadr (definition-changes f)))
     (check-equal? f (let ([g #f]) (join-task (fork-task (lambda (restore) (set! g (eval 'ledger:g (environment '(ledger))))))) g))))
 
-(test "a signal handler is taken back with its owner, and the one it replaced gets the signal again"
-  (let ([log '()] [first (make-owner '(signals first))] [second (make-owner '(signals second))])
-    (call-as-owner first (lambda () (tuna-register-signal-handler 10 (lambda (sig) (set! log (cons 'first log))))))
-    (call-as-owner second (lambda () (tuna-register-signal-handler 10 (lambda (sig) (set! log (cons 'second log))))))
-    (send-signal! 10)
-    (test-runner:wait-until (lambda () (equal? '(second) log)))
-    (unload-owner! second)
-    (send-signal! 10)
-    (test-runner:wait-until (lambda () (equal? '(first second) log)))
-    (unload-owner! first)
-    (send-signal! 10)
-    (pause-ms 100)
-    (check-equal? '(first second) log)))
-
-(test "a reload that succeeds unloads a module whose raise its body caught"
-  (write-module! "catcher" "#!tuna\n(define caught 'nothing)\n")
-  (load-named '(catcher))
-  (next-file-tick)
-  (write-module! "kaboom" "#!tuna\n(define (x) 1)\n(car '())\n")
-  (write-module! "catcher" "#!tuna\n(define caught (guard (c [#t 'caught]) (invoke-library '(kaboom))))\n")
-  (reload-modules! '((catcher)))
-  (check-equal? 'caught (eval 'catcher:caught (environment '(catcher))))
-  ;; The failed body's unload ends between tasks, after the raise.
-  (test-runner:wait-until (lambda () (not (owner-of '(kaboom)))))
-  (check (owner-live? (owner-of '(catcher))))
-  (write-module! "after-catcher" "#!tuna\n(define (f) 1)\n")
-  (check (owner? (load-named '(after-catcher)))))
-
-(test "a body that raises when Chez invokes it, outside a load, is dropped"
-  (write-module! "evalboom" "#!tuna\n(define (x) 1)\n(car '())\n")
-  (check-raises serious-condition? (eval '(evalboom:x) (environment '(evalboom))))
-  ;; The failed body's unload ends between tasks, after the raise.
-  (test-runner:wait-until (lambda () (not (owner-of '(evalboom)))))
-  (write-module! "localboom" "#!tuna\n(define (x) 1)\n(car '())\n")
-  (check-raises serious-condition? (eval '(let () (import (localboom)) (localboom:x)) (interaction-environment)))
-  ;; The failed body's unload ends between tasks, after the raise.
-  (test-runner:wait-until (lambda () (not (owner-of '(localboom))))))
-
-(test "a jump back into an owner's code runs as the owner, and raises &unloaded once its unload has begun"
-  (let ([o (make-owner '(reentered))] [before (current-owner)] [k #f] [log '()])
-    (guard (c [(unloaded? c) (set! log (cons (list 'unloaded (owner-name (unloaded-owner c))) log))])
-      (let ([seen (call-as-owner o (lambda () (call/cc (lambda (c) (set! k c))) (current-owner)))])
-        (set! log (cons seen log))
-        (case (length log)
-          [(1) (k #f)]
-          [(2) (unload-owner! o) (k #f)])))
-    (check-equal? (list o o '(unloaded (reentered))) (reverse log))
+(test "a body that raises when Chez invokes it, outside a load, leaves its module failed and the task acting as before"
+  (write-module! "evalboom" "#!tuna\n(define (x) 1)\n(call-as-owner '(evalboom inner) (lambda () (car '())))\n")
+  (let ([before (current-owner)])
+    (check-raises serious-condition? (eval '(evalboom:x) (environment '(evalboom))))
+    (check-equal? before (current-owner))
+    (check-raises error? (load-named '(evalboom)))
     (check-equal? before (current-owner))))
-
-(test "loading, reloading and unloading from a thread's task run on the main thread"
-  (write-module! "threaded" "#!tuna\n(define (f) 1)\n")
-  (let ([results #f])
-    (join-task
-      (as-test-owner
-        (lambda ()
-          (fork-task
-            (lambda (restore)
-              (let ([first (load-module! '(threaded))])
-                (reload-modules! '((threaded)))
-                (let ([second (module-owner '(threaded))])
-                  (unload-owner! second)
-                  (set! results (list (owner? first) (eq? first second) (owner-live? second) (module-owner '(threaded)))))))))))
-    (check-equal? '(#t #f #f #f) results)))
-
-(test "a removal of advice holds the advice weakly"
-  (write-module! "weakly" "#!tuna\n(define (g) 1)\n")
-  (load-named '(weakly))
-  (let ([g (eval 'weakly:g (environment '(weakly)))] [o (make-owner '(remover))] [probe (weak-cons #f #f)])
-    (call-as-owner o
-      (lambda ()
-        (let ([advice (let ([n (random 10)]) (lambda (next) (+ n (next))))])
-          (set-car! probe advice)
-          (advice-remove! g advice))))
-    (collect (collect-maximum-generation))
-    (check (bwp-object? (car probe)))
-    (check-equal? 1 (g))
-    (unload-owner! o)))
-
-(test "other threads look owners up while the main thread loads modules"
-  (write-module! "looked-up" "#!tuna\n(define (f) 1)\n")
-  (let ([o (load-named '(looked-up))] [stop? (box #f)] [wrong (box 0)])
-    (let ([readers (map (lambda (i)
-                          (as-test-owner
-                            (lambda ()
-                              (fork-task
-                                (lambda (restore)
-                                  (let loop ()
-                                    (unless (unbox stop?)
-                                      (unless (eq? o (module-owner '(looked-up))) (bump! wrong))
-                                      (loop))))))))
-                        (iota 3))])
-      (do ([i 0 (+ i 1)]) ((= i 20))
-        (let ([name (format "many~a" i)])
-          (write-module! name "#!tuna\n(define (f) 1)\n")
-          (load-named (list (string->symbol name)))))
-      (set-box! stop? #t)
-      (for-each join-task readers)
-      (check-equal? 0 (unbox wrong))
-      (let ([seen #f])
-        (join-task (as-test-owner (lambda () (fork-task (lambda (restore) (set! seen (module-owner '(many19))))))))
-        (check-equal? (owner-of '(many19)) seen)))))
 
 (test "task-frames gives a paused thread task's frames as data"
   (let ([t (as-test-owner (lambda () (fork-task (lambda (restore) (suspend (lambda (resume) (void)))))))])
@@ -774,7 +435,7 @@
     (as-test-owner (lambda () (advice-remove! report slow)))))
 
 (test "while a stop unwinds a task, each winder runs as the owner of its own code"
-  (let* ([o (make-owner '(stopped inside))] [seen #f] [before (current-owner)]
+  (let* ([o '(stopped inside)] [seen #f] [before (current-owner)]
          [t (spawn-task
               (lambda (restore)
                 (dynamic-wind
@@ -783,8 +444,7 @@
                   (lambda () (set! seen (current-owner))))))])
     (fork-task (lambda (restore) (sleep-ms 5) (stop-task t)))
     (join-task t)
-    (check-equal? before seen)
-    (unload-owner! o)))
+    (check-equal? before seen)))
 
 (test "a module's % procedures are not exported, so no import reaches them, and the top level binds them"
   (write-module! "hidden" "#!tuna\n(define (%helper) 'helped)\n(define (shown) (%helper))\n")
@@ -794,20 +454,6 @@
   (check (not (memq 'hidden:%helper (library-exports '(hidden)))))
   (check-raises syntax-violation? (load-named '(peeker)))
   (check-equal? 'helped (eval '(hidden:%helper) (interaction-environment))))
-
-(test "the top level's names of an unloaded module, or one its reload no longer defines, raise &unloaded from code compiled before or after"
-  (define (raised-owner thunk) (guard (c [(unloaded? c) (unloaded-owner c)]) (thunk) 'returned))
-  (define (top form) (eval form (interaction-environment)))
-  (write-module! "faded" "#!tuna\n(define (f) 1)\n(define (g) 2)\n")
-  (load-named '(faded))
-  (let ([first (owner-of '(faded))] [g-before (top '(lambda () (faded:g)))])
-    (next-file-tick)
-    (write-module! "faded" "#!tuna\n(define (f) 1)\n")
-    (reload-modules! '((faded)))
-    (check-equal? (list first first) (map raised-owner (list g-before (lambda () (top '(faded:g)))))))
-  (let ([second (owner-of '(faded))] [f-before (top '(lambda () (faded:f)))])
-    (unload-owner! second)
-    (check-equal? (list second second) (map raised-owner (list f-before (lambda () (top '(faded:f))))))))
 
 (test "a first stop that lands in with-mutex's winders still releases the mutex"
   (write-module! "locker"
@@ -828,15 +474,6 @@
               (if (mutex-acquire m #f) (mutex-release m) (set! held (+ held 1)))))
           (check-equal? 0 held)))
       (list (eval 'locker:hammer env) (eval 'locker:escape env)))))
-
-(test "a reload loads modules that import none of each other in the order they first loaded"
-  (write-module! "manager" "#!tuna\n(define %started (box #f))\n(define (start!) (set-box! %started #t))\n(define (need) (unless (unbox %started) (error 'need \"not started\")) 'started)\n")
-  (write-module! "starter" "#!tuna\n(import (manager))\n(manager:start!)\n")
-  (write-module! "needer" "#!tuna\n(import (manager))\n(define seen (manager:need))\n")
-  (load-named '(starter))
-  (load-named '(needer))
-  (reload-modules! '((manager)))
-  (check-equal? 'started (eval 'needer:seen (environment '(needer)))))
 
 (test "a batch ends before a resume queued while its task paused"
   (let* ([log '()]
@@ -861,7 +498,7 @@
                           (list-head log (- (length log) 1)) (cdr log)))))))
 
 (test "a cancel that lands in spawn-task or fork-task leaves no task that never runs"
-  (let* ([o (make-owner '(spawner))]
+  (let* ([o '(spawner)]
          [made (lambda (spawn)
                  (call-as-owner o
                    (lambda ()
@@ -880,9 +517,8 @@
                [asker (fork-task (lambda (restore) (let loop () (unless (done? t) (cancel-task t) (loop)))))])
           (join-task t)
           (join-task asker)
-          (test-runner:wait-until (lambda () (null? (filter (lambda (t) (eq? (task-owner t) o)) (live-tasks)))))))
-      (list spawn-task fork-task))
-    (unload-owner! o)))
+          (test-runner:wait-until (lambda () (null? (filter (lambda (t) (equal? (task-owner t) o)) (live-tasks)))))))
+      (list spawn-task fork-task))))
 
 (test "a stop lets the winder it lands in finish, and a further stop skips it"
   (write-module! "winders"
@@ -905,79 +541,39 @@
       (stop-task t)
       (check-equal? '(stopped #f) (ended t)))))
 
-(test "taking back one change from the middle keeps the others and their order"
+(test "removing one advice from the middle keeps the others and their order"
   (write-module! "middle" "#!tuna\n(define (g) '())\n")
   (load-named '(middle))
-  (let ([g (eval 'middle:g (environment '(middle)))] [o (make-owner '(middle owner))])
+  (let ([g (eval 'middle:g (environment '(middle)))] [o '(middle owner)])
     (define (layer name) (lambda (next) (cons name (next))))
     (let ([a (layer 'a)] [b (layer 'b)] [c (layer 'c)])
       (call-as-owner o (lambda () (advice-add! g a) (advice-add! g b) (advice-add! g c)))
       (check-equal? '(c b a) (g))
       (call-as-owner o (lambda () (advice-remove! g b)))
       (check-equal? '(c a) (g))
-      (check-equal? (list c a) (map caddr (filter (lambda (change) (eq? 'advice (cadr change))) (definition-changes g))))
-      (unload-owner! o)
-      (check-equal? '() (g)))))
+      (check-equal? (list c a) (map caddr (filter (lambda (change) (eq? 'advice (cadr change))) (definition-changes g)))))))
 
 (test "an owner's second override replaces its first"
   (write-module! "overridden" "#!tuna\n(define (g) 'defined)\n")
   (load-named '(overridden))
-  (let ([g (eval 'overridden:g (environment '(overridden)))] [o (make-owner '(overrider))])
+  (let ([g (eval 'overridden:g (environment '(overridden)))] [o '(overrider)])
     (call-as-owner o (lambda () (override-set! g (lambda () 'first)) (override-set! g (lambda () 'second))))
     (check-equal? 'second (g))
     (check-equal? '(override define) (map cadr (definition-changes g)))
     (call-as-owner o (lambda () (override-remove! g)))
-    (check-equal? 'defined (g))
-    (unload-owner! o)
     (check-equal? 'defined (g))))
-
-(test "advice keeps rank, then each owner's order, through additions, removals and unloads"
-  (write-module! "ordered" "#!tuna\n(define (g) '())\n")
-  (load-named '(ordered))
-  (let* ([g (eval 'ordered:g (environment '(ordered)))] [low (make-owner '(order low))] [high (make-owner '(order high))])
-    (define (layer name) (lambda (next) (cons name (next))))
-    (let ([a1 (layer 'a1)] [a2 (layer 'a2)] [a3 (layer 'a3)] [b1 (layer 'b1)] [b2 (layer 'b2)])
-      (call-as-owner high (lambda () (advice-add! g b1)))
-      (call-as-owner low (lambda () (advice-add! g a1) (advice-add! g a2)))
-      (check-equal? '(b1 a2 a1) (g))
-      (call-as-owner low (lambda () (advice-remove! g a1) (advice-add! g a3)))
-      (call-as-owner high (lambda () (advice-add! g b2)))
-      (check-equal? '(b2 b1 a3 a2) (g))
-      (unload-owner! high)
-      (check-equal? '(a3 a2) (g))
-      (call-as-owner low (lambda () (advice-add! g a1)))
-      (check-equal? '(a1 a3 a2) (g))
-      (unload-owner! low)
-      (check-equal? '() (g)))))
 
 (test "directory-list raises an i/o error for a folder that is not there, as the module lookup relies on"
   (check-equal? 'i/o (guard (c [(i/o-error? c) 'i/o]) (directory-list (string-append (getenv "HOME") "/not-there")))))
 
-(test "a call on another thread that waits in advice across its module's reload runs the new definition"
-  (write-module! "versioned" "#!tuna\n(define (g) 'old)\n")
-  (load-named '(versioned))
-  (let* ([g (eval 'versioned:g (environment '(versioned)))] [o (make-owner '(waiting adviser))] [inside (box #f)] [go (box #f)])
-    (call-as-owner o
-      (lambda ()
-        (advice-add! g (lambda (next) (set-box! inside #t) (let wait () (unless (unbox go) (sleep-ms 1) (wait))) (next)))))
-    (let ([t (as-test-owner (lambda () (fork-task (lambda (restore) (g)))))])
-      (test-runner:wait-until (lambda () (unbox inside)))
-      (next-file-tick)
-      (write-module! "versioned" "#!tuna\n(define (g) 'new)\n")
-      (reload-modules! '((versioned)))
-      (set-box! go #t)
-      (check-equal? '(returned (new)) (ended t)))
-    (unload-owner! o)))
-
 (test "a thread's raise is reported in a task of the owner the thread acted for"
-  (let* ([o (make-owner '(raising thread))] [reporter #f]
+  (let* ([o '(raising thread)] [reporter #f]
          [quiet (lambda (next c) (set! reporter (task-owner (current-task))))])
     (as-test-owner (lambda () (advice-add! report quiet)))
     (ended (call-as-owner o (lambda () (fork-task (lambda (restore) (error 'thread "from a thread"))))))
     (test-runner:wait-until (lambda () reporter))
     (check-equal? o reporter)
-    (as-test-owner (lambda () (advice-remove! report quiet)))
-    (unload-owner! o)))
+    (as-test-owner (lambda () (advice-remove! report quiet)))))
 
 (test "a library is first looked up on the main thread, and a thread's look-up raises and is reported"
   (write-module! "plainlib" "(library (plainlib) (export x) (import (chezscheme)) (define x 'plain))\n")
@@ -1021,20 +617,20 @@
     (as-test-owner (lambda () (advice-remove! report slow)))
     (check-equal? '(returned (went-on)) (ended (spawn-task (lambda (restore) 'went-on))))))
 
-(test "a task paused in an owner's advice goes on as that owner when resumed"
+(test "a task paused in advice goes on as the owner it acted for when resumed"
   (write-module! "pausing" "#!tuna\n(define (g) (current-owner))\n")
   (load-named '(pausing))
-  (let ([g (eval 'pausing:g (environment '(pausing)))] [o (make-owner '(pausing adviser))] [caller (make-owner '(pausing caller))] [seen #f])
+  (let ([g (eval 'pausing:g (environment '(pausing)))] [o '(pausing adviser)] [caller '(pausing caller)] [seen #f])
     (call-as-owner o
       (lambda ()
         (advice-add! g (lambda (next)
-                         (suspend (lambda (resume) (fork-task (lambda (restore) (sleep-ms 5) (resume void)))))
-                         (set! seen (current-owner))
+                         (call-as-owner o
+                           (lambda ()
+                             (suspend (lambda (resume) (fork-task (lambda (restore) (sleep-ms 5) (resume void)))))
+                             (set! seen (current-owner))))
                          (next)))))
     (check-equal? caller (call-as-owner caller g))
-    (check-equal? o seen)
-    (unload-owner! o)
-    (unload-owner! caller)))
+    (check-equal? o seen)))
 
 (test "task-frames gives a paused task's frames as data"
   (let ([t (spawn-task (lambda (restore) (suspend (lambda (resume) (void)))))])

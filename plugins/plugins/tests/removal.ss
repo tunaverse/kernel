@@ -30,32 +30,15 @@
   (check (not (file-exists? (string-append plugins-folder "/kill-ring"))))
   (check-equal? '(other sources compat consult) (plugins:installed)))
 
-(test "a module reloads after a plugin is removed, though Chez keeps the removed plugin's library"
-  (plugins:remove! 'other)
-  (write-mine! '((define (text) "two")))
-  (reload-modules! '((mine)))
-  (check-equal? "two" (plugins-test:at-repl '(mine:text)))
-  (plugins:remove! 'consult)
-  (check-equal? '(sources compat) (plugins:installed))
-  (write-mine! '((define (text) "three")))
-  (reload-modules! '((mine)))
-  (check-equal? "three" (plugins-test:at-repl '(mine:text))))
-
 (test "a line typed at the REPL installs a removed plugin again"
   (plugins-test:at-repl '(use-plugin other (local "~/src/other")))
   (check-equal? "other" (plugins-test:at-repl '(other:name))))
 
-(test "a module that comes to import another plugin needs that plugin's line, whose source an index may give"
-  (plugins-test:at-repl '(use-plugin embark))
-  (write-mine! '((import (embark)) (define (text) (embark:act))))
-  (reload-modules! '((mine)))
-  (check-equal? "embark act" (plugins-test:at-repl '(mine:text)))
-  (check-equal? '(sources compat embark other) (plugins:installed)))
 
 (test "a line evaluated as the configuration's is a configuration line"
   (plugins-test:as-configuration `(use-plugin vertico (git ,(plugins-test/remotes:url "vertico"))))
   (check-equal? 10 (plugins-test:at-repl '(vertico:count)))
-  (check-equal? '(sources compat vertico embark other) (plugins:installed)))
+  (check-equal? '(other sources compat consult vertico) (plugins:installed)))
 
 (test "an id names a folder, so a path is not an id"
   (for-each
@@ -81,16 +64,3 @@
       (check-equal? (car commits) (plugins:commit 'spell))
       (check-equal? '("/home/groucho/words" "en-GB") (plugins-test:at-repl '(list (spell:dictionary-path) (spell:language)))))))
 
-(test "a changed commit leaves the loaded plugin alone; once it is unloaded, the configuration read again installs the line's commit with its settings"
-  (let ([commits (plugins-test/remotes:commits "spell")])
-    (plugins-test:write-configuration!
-      `((import (tuna) (options))
-        (use-plugin spell (git ,(plugins-test/remotes:url "spell")) (commit ,(plugins-test:short (cadr commits))))
-        (options:set! spell:language "en-GB")
-        (define spell:dictionary-path (lambda () "/home/groucho/words"))))
-    (plugins:load-configuration!)
-    (check-equal? (car commits) (plugins:commit 'spell))
-    (check-equal? (list (format "replaced ~a/spell, installed from another source or commit than its line's" plugins-folder))
-      (map plugins-test:message (test-runner:reports-during (lambda () (unload-owner! (module-owner '(spell)))))))
-    (check-equal? (cadr commits) (plugins:commit 'spell))
-    (check-equal? '("/home/groucho/words" "en-GB") (plugins-test:at-repl '(list (spell:dictionary-path) (spell:language))))))

@@ -1,15 +1,12 @@
 (library (tuna conditions)
   (export
     condition-text write-condition warning-only? call-with-only-handler
-    &cancelled make-cancelled cancelled? cancelled-reason
-    &unloaded make-unloaded unloaded? unloaded-owner)
+    &cancelled make-cancelled cancelled? cancelled-reason)
   (import (chezscheme))
 
-  ;; Both are raised into a task from outside, so a handler must be able to
-  ;; tell them from an error; neither is the other, or a hook runner that
-  ;; lets a cancel end the task would end it for a turned-off plugin's entry.
+  ;; Raised into a task from outside, so a handler must be able to tell it
+  ;; from an error.
   (define-condition-type &cancelled &serious make-cancelled cancelled? (reason cancelled-reason))
-  (define-condition-type &unloaded &serious make-unloaded unloaded? (owner unloaded-owner))
 
   ;; with-exception-handler runs its handler with the handlers outside it,
   ;; so a cancel landing while the handler reports a raise would escape to

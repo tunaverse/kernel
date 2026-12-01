@@ -32,34 +32,20 @@
   (check-equal? (cons 'spell-body config-notes) first-notes)
   (check-equal? '(((init) "en-GB")) (settings)))
 
-(test "reading the configuration again runs the config forms again, and the plugin keeps running"
-  (let ([spell (module-owner '(spell))])
-    (plugins:load-configuration!)
-    (check-equal? config-notes (plugins-test:take-notes!))
-    (check-equal? spell (module-owner '(spell)))
-    (check-equal? '(((init) "en-GB")) (settings))))
+(test "reading the configuration again runs the config forms again, adding to what they did, as Emacs's eval-buffer does, and the plugin keeps running"
+  (plugins:load-configuration!)
+  (check-equal? '(spell-config (internal "found a" macro "word") (hook "B") (hook "B") (after "found b in en-GB" "X"))
+                (plugins-test:take-notes!))
+  (check-equal? '(((init) "en-GB")) (settings)))
 
 (test "a line evaluated alone as the configuration's runs its config forms as the configuration's"
   (plugins-test:as-configuration '(use-plugin spell (local "~/src/spell") (config (options:set! spell:language "de"))))
   (check-equal? '(((init) "de")) (settings)))
 
-(test "a reload of the plugin reads the configuration again, so only the file's config forms hold"
-  (reload-modules! '((spell)))
-  (check-equal? (cons 'spell-body config-notes) (plugins-test:take-notes!))
-  (check-equal? '(((init) "en-GB")) (settings)))
-
-(test "an unload of the plugin reads the configuration again, which loads a new instance"
-  (let ([old (module-owner '(spell))])
-    (unload-owner! old)
-    (check-equal? (cons 'spell-body config-notes) (plugins-test:take-notes!))
-    (check (not (owner-live? old)))
-    (check (not (eq? old (module-owner '(spell)))))
-    (check-equal? '(((init) "en-GB")) (settings))))
-
 (test "a line evaluated at the REPL runs its config forms as the REPL's"
   (plugins-test:at-repl '(use-plugin spell (local "~/src/spell") (config (options:set! spell:language "fr") (plugins-test:note! 'typed))))
   (check-equal? '(typed) (plugins-test:take-notes!))
-  (check-equal? '(((repl) "fr") ((init) "en-GB")) (settings)))
+  (check-equal? '(((repl) "fr") ((init) "de")) (settings)))
 
 (test "a config form that raises is reported, and the next one runs"
   (let ([reports (test-runner:reports-during
@@ -103,5 +89,4 @@
                         (string-append "commit 0000000 not found in " (plugins-test:remote-url "dict"))
                         "() is not a pair")
                   (map plugins-test:message (list-head reports 3)))
-    (check-equal? '(second last (after "en")) (plugins-test:take-notes!))
-    (check-equal? '() (owner-changes (plugins:configuration-owner)))))
+    (check-equal? '(second last (after "de")) (plugins-test:take-notes!))))

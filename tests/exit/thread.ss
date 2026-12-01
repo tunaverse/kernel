@@ -1,6 +1,6 @@
 (import (tuna) (timers) (exit log) (exit keeper) (exit user))
 
-(on-unload (lambda () (exit/log:note! "configuration unloading")))
+(on-exit (lambda () (exit/log:note! "configuration exiting")))
 
 (import (exit place))
 (join-task (fork-task (lambda (restore) (exit) (exit/log:note! "never"))))

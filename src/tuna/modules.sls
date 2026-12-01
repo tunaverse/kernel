@@ -9,13 +9,9 @@
     module-name?
     prefixed-symbol
     loaded-modules
-    module-owner
     load-module!
-    reload-modules!
-    unload-owner!
     eval-in-module
-    start-top-level!
-    install-exit-runner!)
+    start-top-level!)
   (import (except (chezscheme) exit) (tuna kernel) (tuna conditions) (tuna names)
           (prefix (only (chezscheme) exit fork-thread dynamic-wind with-mutex sleep set-timer
                         timer-interrupt-handler make-engine collect-request-handler
@@ -25,23 +21,23 @@
                   chez:)
           (prefix (only (rnrs) exit dynamic-wind) rnrs:)
           (only (lang body) form-defined-names unbound-identifier?)
-          (only (lang language) call-with-library-lock)
-          (only (lang reload) reload-library))
+          (only (lang language) call-with-library-lock))
 
   ;;; Modules
 
-  ;; A module is stale once its library instance has run and been unloaded:
-  ;; Chez runs a library's body once per instance, so running it again needs
-  ;; a new instance. Chez never frees an environment, so each instance makes
-  ;; one, for eval-in-module, when first needed.
+  ;; A module loads once. One whose body raised stays failed: Chez would run
+  ;; the body again at the module's next reference, which could only repeat
+  ;; the registrations it made before it raised. Chez never frees an
+  ;; environment, so each module makes one, for eval-in-module, when first
+  ;; needed. added: the procedures eval-in-module defined under new names,
+  ;; (name . wrapper).
   (define-record-type module-state
     (nongenerative)
     (sealed #t)
-    (fields name (mutable instance) (mutable imports) (mutable loaded?) (mutable stale?)
-            (mutable environment) (mutable running-object) (mutable rank))
+    (fields name (mutable loaded?) (mutable failed?) (mutable environment) (mutable added))
     (protocol
       (lambda (new)
-        (lambda (name) (new name #f '() #f #f #f #f #f)))))
+        (lambda (name) (new name #f #f #f '())))))
 
   (define found-libraries (make-hashtable equal-hash equal?))
   (define modules (make-hashtable equal-hash equal?))
@@ -57,36 +53,7 @@
     (let ([m (hashtable-ref modules name #f)])
       (and m (module-state-loaded? m))))
 
-  (define (module-stale? name)
-    (let ([m (hashtable-ref modules name #f)])
-      (and m (module-state-stale? m))))
-
   (define (loaded-modules) (reverse load-order))
-
-  ;; Any thread looks owners up, so the main thread replaces this table
-  ;; whole and never changes it in place.
-  (define loaded-instances (hashtable-copy (make-hashtable equal-hash equal?) #f))
-
-  (define (set-module-loaded! m loaded?)
-    (module-state-loaded?-set! m loaded?)
-    (let ([table (hashtable-copy loaded-instances #t)])
-      (if loaded?
-          (hashtable-set! table (module-state-name m) (module-state-instance m))
-          (hashtable-delete! table (module-state-name m)))
-      (set! loaded-instances (hashtable-copy table #f))))
-
-  (define (module-owner name)
-    (unless (module-name? name) (assertion-violation 'module-owner "not a module name" name))
-    (hashtable-ref loaded-instances name #f))
-
-  (define (owner-module o)
-    (and (eq? (owner-kind o) 'module)
-         (let ([m (hashtable-ref modules (owner-name o) #f)])
-           (and m (eq? (module-state-instance m) o) m))))
-
-  (define (loaded-importers name)
-    (filter (lambda (importer) (member name (module-state-imports (hashtable-ref modules importer #f))))
-            load-order))
 
   (define (import-spec-library spec)
     (cond
@@ -101,7 +68,7 @@
   ;;; Lookup
 
   (define (refused-module-name? name)
-    (or (memq (car name) '(csv7 r6rs)) (made-owner-name? name)))
+    (memq (car name) '(csv7 r6rs)))
 
   (define (tuna-file? path)
     (and (file-exists? path)
@@ -202,70 +169,49 @@
       (and (not (unbound-identifier? probe))
            (lookup probe #'module-property))))
 
-  ;; A rank above every import keeps the rank it had, so a reload with
-  ;; unchanged imports gives the value before; otherwise the next rank,
-  ;; above every module so far.
-  (define next-rank 1)
-  (define forced-ranks (make-hashtable equal-hash equal?))
-
-  (define (module-rank name imported)
-    (cond
-      [(hashtable-ref forced-ranks name #f)]
-      [else
-       (let ([previous (module-state-rank (module-of name))]
-             [highest (fold-left (lambda (h import)
-                                   (let ([i (module-owner import)]) (if i (max h (owner-rank i)) h)))
-                                 0 imported)])
-         (if (and previous (> previous highest))
-             previous
-             (let ([r next-rank]) (set! next-rank (+ next-rank 1)) r)))]))
-
-  ;; A load reached through Chez's import is an operation of its own: it may
-  ;; not run while another operation is under way, since that operation may
-  ;; be unloading what it imports.
+  ;; The imports' bodies run first, so the module ranks above them.
   (define (module-started! name specs)
     (check-main-thread 'import)
-    (when (and doing (not (eq? (current-task) doing-task)))
-      (errorf 'import "cannot load ~s while an operation on modules is under way" name))
-    (let ([imported (filter (lambda (import) (and import (hashtable-contains? found-libraries import)))
-                            (map import-spec-library specs))])
-      (run-modules! imported)
-      (let* ([m (module-of name)]
-             [rank (module-rank name imported)]
-             [instance (new-module-owner name rank)])
-        (module-state-imports-set! m imported)
-        (module-state-instance-set! m instance)
-        (set-module-loaded! m #t)
-        (module-state-stale?-set! m #f)
-        (module-state-environment-set! m #f)
-        (module-state-rank-set! m rank)
-        (when doing (set! loaded-by-op (cons name loaded-by-op)))
-        (begin-body! instance name failed-body!))))
+    (let ([m (hashtable-ref modules name #f)])
+      (when (and m (module-state-failed? m))
+        (errorf 'import "module ~s failed to load; fix it, then restart Tuna" name)))
+    (run-modules! (filter (lambda (import) (and import (hashtable-contains? found-libraries import)))
+                          (map import-spec-library specs)))
+    (let ([m (module-of (rank-module! name))])
+      (module-state-loaded?-set! m #t)
+      (begin-body! (module-state-name m) failed-body! (fx> loads-running 0))))
 
   ;; A raise from module-loaded's advice must not fail the body: Chez would
   ;; run the body of a library whose invocation failed again on its next
   ;; reference.
   (define (module-finished! running)
-    (let* ([instance (running-body-instance running)] [name (owner-name instance)])
-      (set! load-order (cons name (remove name load-order)))
+    (let ([name (running-body-name running)])
+      (set! load-order (cons name load-order))
       (set! top-level-behind (cons name top-level-behind))
-      (call-reporting (lambda () (module-loaded instance)))
+      (call-reporting (lambda () (module-loaded name)))
       (finish-body! running)))
 
-  ;; A body that raises unloads its instance: the first step at once, the
-  ;; rest between tasks.
-  (define (failed-body! instance)
-    (begin-unload! instance)
-    (ask-op! (make-op 'finish-unload instance)))
+  (define (failed-body! name)
+    (let ([m (module-of name)])
+      (module-state-loaded?-set! m #f)
+      (module-state-failed?-set! m #t)))
+
+  ;; Chez runs the bodies of the imports a library refers to before its
+  ;; own, so a body that raises may leave others under way; each is
+  ;; dropped once the load is left.
+  (define loads-running 0)
 
   (define (run-module! name)
     (unless (module-loaded? name)
-      (when (module-stale? name) (install-again! (list name)))
       (let ([invoked? #f] [outer (running-body-records)])
         (dynamic-wind
-          void
+          (lambda () (set! loads-running (fx+ loads-running 1)))
           (lambda () (invoke-module! name) (set! invoked? #t))
-          (lambda () (unless invoked? (drop-failed-bodies! outer name))))
+          (lambda ()
+            (set! loads-running (fx- loads-running 1))
+            (unless invoked?
+              (drop-bodies-since! outer)
+              (forget-raised-in-body!))))
         (when (null? outer) (sync-top-level!)))))
 
   ;; Visited as well as invoked: a library invoked from its object file
@@ -280,27 +226,14 @@
   (define (run-modules! names)
     (for-each run-module! (filter (lambda (name) (hashtable-contains? found-libraries name)) names)))
 
-  ;; Chez runs the bodies of the imports a library refers to before its
-  ;; own, so a raise there leaves the modules on the way to it with bodies
-  ;; that never started. Each is marked stale all the same, with the
-  ;; imports Chez records for it, so the next load starts from new
-  ;; instances and reaches the stale import that raised. A library that
-  ;; failed to compile is gone from Chez, so the next load compiles it
-  ;; anew; a plain library is left to Chez, which runs its body again.
-  (define (drop-failed-bodies! outer name)
-    (for-each (lambda (b) (unless (memq b outer) (drop-body! b))) (running-body-records))
-    (forget-raised-in-body!)
-    (let mark ([name name])
-      (let ([source (hashtable-ref found-libraries name #f)])
-        (when (and source (not (module-loaded? name)) (not (module-stale? name)) (tuna-file? source)
-                   (call-with-library-lock (lambda () (member name (library-list)))))
-          (let ([m (module-of name)]
-                [imports (filter (lambda (import) (hashtable-contains? found-libraries import))
-                                 (call-with-library-lock
-                                   (lambda () (library-requirements name (library-requirements-options import)))))])
-            (module-state-imports-set! m imports)
-            (module-state-stale?-set! m #t)
-            (for-each mark imports))))))
+  (define (load-module! name)
+    (unless (module-name? name) (assertion-violation 'load-module! "not a module name" name))
+    (check-main-thread 'load-module!)
+    (unless (module-loaded? name)
+      (let-values ([(source object found?) (search-library 'load-module! name)])
+        (unless source (assertion-violation 'load-module! "not a module" name)))
+      (run-module! name)
+      (unless (module-loaded? name) (assertion-violation 'load-module! "not a module" name))))
 
   (meta define (import-specs forms)
     (let loop ([forms forms] [specs '()])
@@ -409,7 +342,7 @@
 
   (define (define-value module symbol value doc)
     (if (procedure? value)
-        (define-changeable! (module-state-instance (module-of module)) symbol value doc)
+        (define-changeable! (module-state-name (module-of module)) symbol value doc)
         value))
 
   ;; Chez names a procedure after the variable it is first bound to, so the
@@ -510,419 +443,6 @@
                  (module-forms name running form ...))
                (export (import body))))])))
 
-  ;;; Loading again and reloading
-
-  ;; Loading a library's object file again installs a new instance of the
-  ;; same compiled code, whose body runs at the next invocation; code
-  ;; compiled against the library keeps working, since the instance's
-  ;; locations are the object's own.
-  (define (load-object! bytes)
-    (call-with-library-lock
-      (lambda () (load-compiled-from-port (open-bytevector-input-port bytes)))))
-
-  (define (object-bytes name)
-    (let-values ([(source object found?) (search-library 'load-module! name)])
-      (and object (file-exists? object)
-           (call-with-port (open-file-input-port object) get-bytevector-all))))
-
-  ;; Visited as well as invoked, so the top level can import it again.
-  (define (load-again! name bytes)
-    (unless bytes
-      (errorf 'load-module! "~s cannot load again: it has no object file" name))
-    (load-object! bytes)
-    (module-state-stale?-set! (module-of name) #f))
-
-  (define (running-object name)
-    (or (module-state-running-object (module-of name)) (object-bytes name)))
-
-  ;; Chez's check of whether a library needs recompiling runs on every
-  ;; library reload-library reaches. A stale module is recompiled only when
-  ;; it is loaded again, so its source may have gone meanwhile; the
-  ;; importers a reload unloaded are stale by now and load again at once.
-  ;; Only a library the lookup found can import a module, so Chez's own
-  ;; and the kernel's are not read for their imports at every reload.
-  (define (reload-module-library name reloading)
-    (reload-library name
-      (lambda (importer)
-        (and (hashtable-contains? found-libraries importer)
-             (or (member importer reloading) (not (module-stale? importer)))))))
-
-  ;; An import recompiled since a stale module last loaded puts that
-  ;; module's object out of date, so every stale module a load reaches is
-  ;; recompiled where it needs to be before any body runs.
-  (define (stale-modules-reached name)
-    (let loop ([todo (list name)] [found '()])
-      (cond
-        [(null? todo) (imports-first found)]
-        [(or (member (car todo) found) (not (module-stale? (car todo)))) (loop (cdr todo) found)]
-        [else (loop (append (module-state-imports (module-of (car todo))) (cdr todo)) (cons (car todo) found))])))
-
-  (define (install-again! names)
-    (let ([recompiled (fold-left (lambda (recompiled name) (append (reload-module-library name names) recompiled))
-                                 '() names)])
-      (for-each (lambda (name)
-                  (if (member name recompiled)
-                      (module-state-stale?-set! (module-of name) #f)
-                      (load-again! name (running-object name))))
-                names)))
-
-  ;; Modules that import none of each other load in the order they first
-  ;; loaded, as at start, since a body may rely on what one loaded before
-  ;; it did to a module both import.
-  (define (with-loaded-importers names)
-    (let loop ([todo names] [found '()])
-      (cond
-        [(null? todo)
-         (let ([loaded (loaded-modules)] [found (reverse found)])
-           (imports-first (append (filter (lambda (name) (member name found)) loaded)
-                                  (remp (lambda (name) (member name loaded)) found))))]
-        [(member (car todo) found) (loop (cdr todo) found)]
-        [else (loop (append (cdr todo) (loaded-importers (car todo))) (cons (car todo) found))])))
-
-  (define (imports-first names)
-    (let ([seen (make-hashtable equal-hash equal?)] [ordered '()])
-      (for-each
-        (rec visit
-          (lambda (name)
-            (unless (hashtable-contains? seen name)
-              (hashtable-set! seen name #t)
-              (for-each (lambda (import) (when (member import names) (visit import)))
-                        (module-state-imports (module-of name)))
-              (set! ordered (cons name ordered)))))
-        names)
-      (reverse ordered)))
-
-  ;;; Operations
-
-  (define-record-type op
-    (nongenerative)
-    (sealed #t)
-    (fields kind target (mutable how) (mutable detail) (mutable waiters) (mutable done?))
-    (protocol
-      (lambda (new) (lambda (kind target) (new kind target #f #f '() #f)))))
-
-  (define asked '())
-  (define doing #f)
-  (define doing-task #f)
-  (define runner-task #f)
-  (define gate-waiters '())
-  (define loaded-by-op '())
-
-  (define (ask-op! op)
-    (set! asked (append asked (list op)))
-    (unless runner-task
-      (set! runner-task (spawn-kernel-task (lambda (restore) (run-ops!))))))
-
-  (define (wait-op op)
-    (unless (op-done? op)
-      (suspend (lambda (resume) (op-waiters-set! op (cons resume (op-waiters op))))))
-    (if (eq? (op-how op) 'raised)
-        (raise (op-detail op))
-        (op-detail op)))
-
-  (define (run-ops!)
-    (let loop ()
-      (cond
-        [(null? asked)
-         (set! runner-task #f)
-         (let ([ws gate-waiters])
-           (set! gate-waiters '())
-           (for-each (lambda (resume) (resume void)) ws))]
-        [else
-         (let ([op (car asked)])
-           (set! asked (cdr asked))
-           (set! doing op)
-           (set! doing-task runner-task)
-           (set! loaded-by-op '())
-           (call/cc
-             (lambda (k)
-               (define warned '())
-               (with-exception-handler
-                 (lambda (c)
-                   (if (warning-only? c)
-                       (set! warned (report-warning-once c warned))
-                       (begin (op-how-set! op 'raised) (op-detail-set! op c) (k #f))))
-                 (lambda ()
-                   (op-detail-set! op (run-op op))
-                   (op-how-set! op 'returned)))))
-           (set! doing #f)
-           (set! doing-task #f)
-           (sync-top-level!)
-           (op-done?-set! op #t)
-           (let ([ws (op-waiters op)])
-             (if (null? ws)
-                 (when (eq? (op-how op) 'raised) (report-safely (op-detail op)))
-                 (for-each (lambda (resume) (resume void)) ws)))
-           (loop))])))
-
-  (define (run-op op)
-    (case (op-kind op)
-      [(unload) (unload-with-importers! (op-target op)) (void)]
-      [(finish-unload) (finish-unload! (op-target op)) (void)]
-      [(load) (run-module! (op-target op)) (module-owner (op-target op))]
-      [(reload) (reload! (op-target op)) (void)]
-      [(exit) (exit-unloads! (op-target op))]))
-
-  (define (op-under-way who)
-    (raise (condition (make-violation) (make-who-condition who)
-             (make-message-condition "an operation on modules is under way, and this code cannot wait for it"))))
-
-  ;; A call waits, before it enters any layer, while an operation is asked
-  ;; for or running, so advice on an operation sees every operation asked
-  ;; for after its module loaded, its own reload included. A clean-up task,
-  ;; a module body or module-loaded's advice cannot wait for it.
-  (define (gate who)
-    (lambda (chain)
-      (rec gated
-        (lambda arguments
-          (cond
-            [(not (on-main-thread?)) (call-on-main-thread who (lambda () (apply gated arguments)))]
-            [else
-             (when (body-running) (op-under-way who))
-             (let wait ()
-               (when (or doing (pair? asked))
-                 (let ([t (current-task)])
-                   (when (or (not t) (task-cleanup? t)) (op-under-way who))
-                   (suspend (lambda (resume) (set! gate-waiters (cons resume gate-waiters))))
-                   (wait))))
-             (apply chain arguments)])))))
-
-  ;; Modules are the main thread's state, so a thread's task asks there and
-  ;; waits; what the call raises is raised in the thread, not reported on
-  ;; the main thread too.
-  (define (call-on-main-thread who thunk)
-    (unless (current-task) (assertion-violation who "an operation is asked for from a task"))
-    (let ([owner (current-owner)])
-      (let-values ([(how detail)
-                    (join-task
-                      (spawn-task
-                        (lambda (restore)
-                          (call/cc
-                            (lambda (k)
-                              (with-exception-handler
-                                (lambda (c) (if (warning-only? c) (raise-continuable c) (k (cons 'raised c))))
-                                (lambda () (call-with-values thunk (lambda results (cons 'returned results))))))))))])
-        (cond
-          [(not (eq? how 'returned)) (raise (unloaded-condition who owner))]
-          [(eq? (car (car detail)) 'raised) (raise (cdr (car detail)))]
-          [else (apply values (cdr (car detail)))]))))
-
-  ;; Code acting as an owner the operation unloads would wait for an
-  ;; operation that cuts it, so it asks and returns at once.
-  (define (acting-as-any? owners)
-    (let ([t (current-task)])
-      (and t
-           (or (memq (task-owner t) owners)
-               (exists (lambda (o) (task-in-code-of? t o)) owners)))))
-
-  (define (check-may-ask who)
-    (let ([t (current-task)])
-      (when (and t (task-cleanup? t))
-        (raise (condition (make-violation) (make-who-condition who)
-                 (make-message-condition "a clean-up task cannot wait for an operation, since an unload is in progress"))))
-      (unless t
-        (assertion-violation who "an operation is asked for from a task"))))
-
-  (define (importer-instances o)
-    (let ([m (owner-module o)])
-      (if m
-          (map (lambda (name) (module-state-instance (module-of name)))
-               (with-loaded-importers (list (owner-name o))))
-          (list o))))
-
-  (define (%unload-owner! o)
-    (unless (owner? o) (assertion-violation 'unload-owner! "not an owner" o))
-    (when (eq? (owner-kind o) 'kernel) (assertion-violation 'unload-owner! "the kernel does not unload" o))
-    (unless (eq? (owner-state o) 'unloaded)
-      (check-may-ask 'unload-owner!)
-      (let ([op (or (find (lambda (op) (and (memq (op-kind op) '(unload finish-unload)) (eq? (op-target op) o)))
-                          (if doing (cons doing asked) asked))
-                    (let ([op (make-op 'unload o)]) (ask-op! op) op))])
-        (unless (acting-as-any? (importer-instances o))
-          (wait-op op))))
-    (void))
-
-  (define (%reload-modules! names)
-    (unless (and (list? names) (for-all module-name? names))
-      (assertion-violation 'reload-modules! "not a list of module names" names))
-    (for-each (lambda (name)
-                (unless (module-loaded? name)
-                  (assertion-violation 'reload-modules! "not a loaded module" name)))
-              names)
-    (check-may-ask 'reload-modules!)
-    (let ([op (make-op 'reload names)])
-      (ask-op! op)
-      (unless (acting-as-any? (map (lambda (name) (module-state-instance (module-of name)))
-                                   (with-loaded-importers names)))
-        (wait-op op)))
-    (void))
-
-  (define (%load-module! name)
-    (unless (module-name? name) (assertion-violation 'load-module! "not a module name" name))
-    (or (module-owner name)
-        (begin
-          (check-may-ask 'load-module!)
-          (let-values ([(source object found?) (search-library 'load-module! name)])
-            (unless source (assertion-violation 'load-module! "not a module" name)))
-          (run-load! name)
-          (or (module-owner name) (assertion-violation 'load-module! "not a module" name)))))
-
-  ;; A load runs in the calling task, as one that an import reaches does:
-  ;; its bodies cannot pause, so it is whole before any other task runs.
-  (define (run-load! name)
-    (set! doing (make-op 'load name))
-    (set! doing-task (current-task))
-    (dynamic-wind
-      void
-      (lambda () (install-again! (stale-modules-reached name)) (run-module! name))
-      (lambda ()
-        (set! doing #f)
-        (set! doing-task #f)
-        (sync-top-level!))))
-
-  (define unload-owner! (kernel-define! 'unload-owner! %unload-owner! (gate 'unload-owner!)))
-  (define reload-modules! (kernel-define! 'reload-modules! %reload-modules! (gate 'reload-modules!)))
-  (define load-module! (kernel-define! 'load-module! %load-module! (gate 'load-module!)))
-
-  ;;; How an owner unloads
-
-  (define (begin-unload! o)
-    (when (eq? (owner-state o) 'loaded)
-      (owner-state-set! o 'unloading)
-      (retarget-changed! o)
-      (for-each
-        (lambda (t)
-          (when (and (eq? (task-owner t) o) (not (task-cleanup? t))
-                     (memq (task-state t) '(running paused woken)))
-            (unless (task-thread? t) (stop-task t))))
-        (live-tasks))
-      (mark-unloading-code! o)))
-
-  (define (task-thread? t) (task-on-thread? t))
-
-  (define (wait-until done?)
-    (let loop ()
-      (unless (done?)
-        (suspend
-          (lambda (resume)
-            (let ([fired (box #f)])
-              (define (fire _) (when (box-cas! fired #f #t) (resume void)))
-              (add-unload-waiter! fire)
-              (when (done?) (fire void)))))
-        (loop))))
-
-  (define (finish-unload! o)
-    (wait-until
-      (lambda ()
-        (not (exists (lambda (t)
-                       (and (eq? (task-kind t) 'normal)
-                            (or (and (eq? (task-owner t) o) (not (task-thread? t)))
-                                (task-in-code-of? t o))))
-                     (live-tasks)))))
-    (for-each
-      (lambda (c)
-        (when (eq? (change-kind c) 'unload-action)
-          (forget-change! o c)
-          (run-cleanup! o (change-thing c))))
-      (owner-change-records o))
-    (run-cleanup! o (lambda () (owner-unloading o)))
-    (let ([threads (owner-threads o)])
-      (for-each stop-task threads)
-      (for-each (lambda (t) (join-task t)) threads))
-    (owner-state-set! o 'unloaded)
-    (take-back-definitions! o)
-    (let ([m (owner-module o)])
-      (when m
-        (set-module-loaded! m #f)
-        (module-state-stale?-set! m #t)
-        (module-state-environment-set! m #f)
-        (set! load-order (remove (owner-name o) load-order))
-        (set! top-level-behind (cons (owner-name o) top-level-behind)))))
-
-  (define (run-cleanup! o thunk)
-    (let ([t (spawn-cleanup-task o (lambda (restore) (thunk)))])
-      (stop-running-cleanup! t)
-      (join-task t)
-      (stop-running-cleanup! #f)))
-
-  (define (unload-with-importers! o)
-    (for-each
-      (lambda (i)
-        (unless (eq? (owner-state i) 'unloaded)
-          (begin-unload! i)
-          (finish-unload! i)))
-      (reverse (importer-instances o))))
-
-  (define (reload! names)
-    (let* ([order (with-loaded-importers names)]
-           [previous (map (lambda (name) (cons name (running-object name))) order)]
-           [ranks (map (lambda (name) (cons name (module-state-rank (module-of name)))) order)])
-      (for-each
-        (lambda (name)
-          (let ([o (module-owner name)])
-            (when o (begin-unload! o) (finish-unload! o))))
-        (reverse order))
-      (guard (c [(not (warning-only? c)) (restore! order previous ranks) (raise c)])
-        (let ([recompiled (fold-left (lambda (recompiled name) (append (reload-module-library name order) recompiled))
-                                     '() names)])
-          (for-each (lambda (name)
-                      (if (member name recompiled)
-                          (module-state-stale?-set! (module-of name) #f)
-                          (load-again! name (cdr (assoc name previous)))))
-                    order))
-        (for-each (lambda (name) (module-state-running-object-set! (module-of name) #f)) order)
-        (for-each run-module! (imports-first order))
-        (for-each (lambda (name) (unless (module-loaded? name) (errorf 'reload-modules! "~s did not load" name)))
-                  order))))
-
-  (define (restore! order previous ranks)
-    (for-each
-      (lambda (name)
-        (let ([o (module-owner name)])
-          (when o (begin-unload! o) (finish-unload! o))))
-      (reverse (append (remp (lambda (name) (member name order)) loaded-by-op) order)))
-    (for-each
-      (lambda (name)
-        (let ([bytes (cdr (assoc name previous))])
-          (when bytes
-            (load-object! bytes)
-            (module-state-running-object-set! (module-of name) bytes)
-            (module-state-stale?-set! (module-of name) #f))))
-      order)
-    (for-each (lambda (entry) (when (cdr entry) (hashtable-set! forced-ranks (car entry) (cdr entry)))) ranks)
-    (dynamic-wind
-      void
-      (lambda () (call-reporting (lambda () (for-each run-module! (imports-first order)))))
-      (lambda () (for-each (lambda (entry) (hashtable-delete! forced-ranks (car entry))) ranks))))
-
-  ;;; Exit's unloads
-
-  ;; Once the stopped tasks have ended, the owners made by make-owner
-  ;; unload, since one may use any module, the newest first; then each
-  ;; module once no loaded module imports it.
-  (define (exit-unloads! arguments)
-    (wait-until
-      (lambda ()
-        (not (exists (lambda (t) (and (eq? (task-kind t) 'normal) (not (task-thread? t)))) (live-tasks)))))
-    (for-each
-      (lambda (o) (when (eq? (owner-state o) 'loaded) (begin-unload! o) (finish-unload! o)))
-      (list-sort (lambda (a b) (owner<? b a)) (made-owners)))
-    (let loop ()
-      (let ([leaf (find (lambda (name) (null? (loaded-importers name))) load-order)])
-        (when leaf
-          (let ([o (module-owner leaf)])
-            (begin-unload! o)
-            (finish-unload! o))
-          (loop))))
-    (finish-exit! arguments))
-
-  (define (install-exit-runner!)
-    (set-exit-runner!
-      (lambda (arguments)
-        (begin-exit-unloading!)
-        (stop-main-tasks!)
-        (ask-op! (make-op 'exit arguments)))))
-
   ;;; Evaluating in a module
 
   (define (scope-environment m scope)
@@ -931,36 +451,107 @@
           (module-state-environment-set! m env)
           env)))
 
-  (define (own-procedure? instance symbol)
+  ;; The module's compiled code cannot see a name eval-in-module added, so
+  ;; each form evaluated in the module gets those names bound around it.
+  (define (in-scope m form added proc)
+    (let* ([name (module-state-name m)] [scope (prefixed-symbol name '%scope)])
+      (call-as-owner name
+        (lambda ()
+          (proc (list scope (if (null? added) form `(let ,(map (lambda (a) `[,(car a) ',(cdr a)]) added) ,form)))
+                (scope-environment m scope))))))
+
+  (define (evaluate-in m form added) (in-scope m form added eval))
+
+  (define (expands-in? m form added)
+    (guard (c [(syntax-violation? c) #f])
+      (in-scope m form added expand)
+      #t))
+
+  (define (own-procedure? name symbol)
     (let ([w (definition-wrapper symbol)])
-      (and w (eq? (changeable-definer w) instance))))
+      (and w (eq? (changeable-definer w) name))))
+
+  (define (bound-probe x)
+    (syntax-case x ()
+      [(_ id) (if (unbound-identifier? #'id) #'#f #'#t)]))
+
+  (define (bound-in-module? m id)
+    (evaluate-in m `(let-syntax ([probe ',bound-probe]) (probe ,id)) '()))
 
   (define (documentation-string body)
     (and (pair? body) (string? (car body)) (pair? (cdr body)) (car body)))
 
-  ;; A procedure definition redefines the module's changeable procedure; a
-  ;; value is an immutable variable the module's compiled code may have
-  ;; folded in, so it changes only by reloading.
+  (define (restart-needed message . irritants)
+    (apply errorf 'eval-in-module (string-append message "; restart Tuna to apply it") irritants))
+
+  ;; A value is an immutable variable the module's compiled code may have
+  ;; folded in, and a macro or record type was used when that code
+  ;; compiled, so changing one needs a restart. A new value is refused too:
+  ;; procedures evaluated before a later redefinition of it would keep the
+  ;; value they saw.
   (define (eval-in-module form name)
     (unless (module-name? name) (assertion-violation 'eval-in-module "not a module name" name))
     (check-main-thread 'eval-in-module)
     (let ([m (hashtable-ref modules name #f)])
       (unless (and m (module-state-loaded? m))
         (assertion-violation 'eval-in-module "not a loaded module" name))
-      (let* ([instance (module-state-instance m)]
-             [scope (prefixed-symbol name '%scope)]
-             [env (scope-environment m scope)])
-        (define (evaluate e) (call-as-owner instance (lambda () (eval (list scope e) env))))
-        (let-values ([(defined expr doc) (definition-parts form)])
-          (cond
-            [(not defined) (evaluate form)]
-            [(own-procedure? instance (prefixed-symbol name defined))
-             (let ([v (evaluate expr)] [symbol (prefixed-symbol name defined)])
-               (unless (procedure? v)
-                 (errorf 'eval-in-module "the new value of ~s is not a procedure; values change by reloading ~s" symbol name))
-               (define-changeable! instance symbol v doc)
-               (void))]
-            [else (errorf 'eval-in-module "~s has no procedure ~s to redefine; values and new names change by reloading" name defined)])))))
+      (let-values ([(defined expr doc) (definition-parts form)])
+        (cond
+          [defined (define-in-module! m defined expr doc)]
+          [(and (pair? form) (eq? (car form) 'begin) (list? form))
+           (let loop ([forms (cdr form)])
+             (cond
+               [(null? forms) (void)]
+               [(null? (cdr forms)) (eval-in-module (car forms) name)]
+               [else (eval-in-module (car forms) name) (loop (cdr forms))]))]
+          [(and (pair? form) (memq (car form) chez-definition-symbols))
+           (restart-needed "~s defines syntax, a record type or values" (car form))]
+          [else (evaluate-form-in-module! m form)]))))
+
+  (define (define-in-module! m defined expr doc)
+    (let* ([name (module-state-name m)] [symbol (prefixed-symbol name defined)] [added (module-state-added m)])
+      (cond
+        [(own-procedure? name symbol)
+         (let ([v (evaluate-in m expr added)])
+           (unless (procedure? v) (restart-needed "the new value of ~s is not a procedure" defined))
+           (define-changeable! name symbol v doc)
+           (void))]
+        [(bound-in-module? m defined)
+         (restart-needed "~s is a value, syntax or import of module ~s" defined name)]
+        [else
+         (let* ([w (make-changeable-wrapper symbol)]
+                [v (evaluate-in m expr (cons (cons defined w) added))])
+           (unless (procedure? v) (restart-needed "~s is a new value, not a procedure" defined))
+           (define-changeable! name symbol v doc w)
+           (note-added! m (list (cons symbol w)))
+           (void))])))
+
+  ;; A form that does not expand as an expression, such as a use of a
+  ;; macro that defines with define-public, is evaluated as definitions;
+  ;; define-public's export is allowed only in a module, so they go in one.
+  ;; Only expanding tells the two apart: a form may raise a syntax
+  ;; violation as it runs, and running it again would repeat what it did.
+  (define (evaluate-form-in-module! m form)
+    (let ([added (module-state-added m)])
+      (if (expands-in? m `(let () ,form) added)
+          (evaluate-in m `(let () ,form) added)
+          (let ([before (module-definitions (module-state-name m))])
+            (evaluate-in m `(let () (module () ,form) (void)) added)
+            (note-added! m (remp (lambda (d) (assq (car d) before))
+                                 (module-definitions (module-state-name m))))))))
+
+  (define (note-added! m definitions)
+    (let ([prefix (string-length (symbol->string (prefixed-symbol (module-state-name m) (string->symbol ""))))])
+      (for-each
+        (lambda (d)
+          (let ([s (symbol->string (car d))])
+            (module-state-added-set! m
+              (cons (cons (string->symbol (substring s prefix (string-length s))) (cdr d)) (module-state-added m))))
+          (when top-level (define-top-level-value (car d) (cdr d) top-level)))
+        definitions)))
+
+  (define chez-definition-symbols
+    (cons 'meta (map syntax->datum (chez-definition-keywords))))
 
   ;; Chez names a procedure after the variable it is first bound to, so a
   ;; redefinition keeps its exported name only through this let.
@@ -984,8 +575,6 @@
   ;; modules it imports.
   (define top-level #f)
   (define exporters (make-eq-hashtable))
-  (define imported-instances (make-hashtable equal-hash equal?))
-  (define imported-exports (make-hashtable equal-hash equal?))
 
   (define (start-top-level!)
     (set! top-level (copy-environment (scheme-environment) #t))
@@ -1057,11 +646,6 @@
     (syntax-case x ()
       [(k spec ...)
        (let ([names (filter values (map import-spec-library (syntax->datum #'(spec ...))))])
-         (for-each
-           (lambda (name)
-             (when (module-stale? name)
-               (syntax-violation 'import (format "~s is unloaded; load it with load-module!" name) x)))
-           names)
          (with-syntax ([names (datum->syntax #'k names)] [form x])
            (if (exists renaming-spec? (syntax->datum #'(spec ...)))
                (with-syntax ([checker (datum->syntax #'k (module-names-checker #'k x))])
@@ -1097,68 +681,28 @@
   ;; A module's % procedures are not exported, so no import reaches them,
   ;; but the top level binds them, so the user can call and redefine any
   ;; helper.
-  (define (private-definitions name instance)
+  (define (private-definitions name)
     (let ([prefix (string-length (symbol->string (prefixed-symbol name (string->symbol ""))))])
-      (filter (lambda (c)
-                (and (eq? (change-kind c) 'define)
-                     (let ([s (symbol->string (change-detail c))])
-                       (and (fx> (string-length s) prefix) (char=? (string-ref s prefix) #\%)))))
-              (owner-change-records instance))))
+      (filter (lambda (d)
+                (let ([s (symbol->string (car d))])
+                  (and (fx> (string-length s) prefix) (char=? (string-ref s prefix) #\%))))
+              (module-definitions name))))
 
-  (define (note-imported! name instance exports privates)
-    (for-each (lambda (c) (define-top-level-value (change-detail c) (change-thing c) top-level)) privates)
-    (hashtable-set! imported-instances name instance)
-    (hashtable-set! imported-exports name exports)
-    (for-each (lambda (symbol) (hashtable-set! exporters symbol name)) exports))
-
-  ;; Every loaded module's names are the top level's, as a REPL expects.
-  ;; Chez cannot remove a binding from an environment, so the names of an
-  ;; unloaded module, and those a reloaded one no longer exports, become
-  ;; keywords that raise when used, with the &unloaded that code compiled
-  ;; before raises, so one handler sees both; a module loaded again is
-  ;; imported again.
-  (define (raising-keyword symbol message instance)
-    (lambda (x)
-      (raise (condition (make-unloaded instance) (make-who-condition symbol)
-               (make-message-condition (format message (owner-name instance)))))))
-
-  (define (shadow! symbol message instance)
-    (hashtable-delete! exporters symbol)
-    (define-top-level-syntax symbol (raising-keyword symbol message instance) top-level))
-
-  ;; The modules loaded or unloaded since the top level last caught up,
-  ;; newest first: a start that loads many modules would otherwise look
-  ;; at every loaded module after each load.
+  ;; The modules loaded since the top level last caught up, newest first: a
+  ;; start that loads many modules would otherwise look at every loaded
+  ;; module after each load.
   (define top-level-behind '())
 
   (define (sync-top-level!)
     (when (and top-level (pair? top-level-behind))
-      (let ([names (reverse top-level-behind)] [seen (make-hashtable equal-hash equal?)])
+      (let ([names (reverse top-level-behind)])
         (set! top-level-behind '())
-        (for-each
-          (lambda (name)
-            (unless (hashtable-contains? seen name)
-              (hashtable-set! seen name #t)
-              (sync-module! name)))
-          names))))
+        (for-each sync-module! names))))
 
   ;; An import here only binds names, so it is interpreted, not compiled.
   (define (sync-module! name)
-    (let ([current (module-owner name)])
-      (cond
-        [(and current (owner-live? current))
-         (let ([previous (hashtable-ref imported-instances name #f)])
-           (unless (eq? current previous)
-             (let* ([old (hashtable-ref imported-exports name '())]
-                    [privates (private-definitions name current)]
-                    [exports (append (call-with-library-lock (lambda () (library-exports name)))
-                                     (map change-detail privates))])
-               (for-each (lambda (symbol) (unless (memq symbol exports) (shadow! symbol "module ~s no longer defines it" previous))) old)
-               (call-with-library-lock (lambda () (interpret `(import ,name) top-level)))
-               (note-imported! name current exports privates))))]
-        [(and (not current) (hashtable-contains? imported-instances name))
-         (let ([previous (hashtable-ref imported-instances name #f)])
-           (for-each (lambda (symbol) (shadow! symbol "module ~s is unloaded" previous))
-                     (hashtable-ref imported-exports name '())))
-         (hashtable-delete! imported-instances name)
-         (hashtable-delete! imported-exports name)]))))
+    (let ([privates (private-definitions name)])
+      (call-with-library-lock (lambda () (interpret `(import ,name) top-level)))
+      (for-each (lambda (d) (define-top-level-value (car d) (cdr d) top-level)) privates)
+      (for-each (lambda (symbol) (hashtable-set! exporters symbol name))
+                (append (call-with-library-lock (lambda () (library-exports name))) (map car privates))))))

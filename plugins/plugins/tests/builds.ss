@@ -87,11 +87,6 @@
   (check-equal? "int cadd(int a, int b) { return a + b + 100; }\n"
     (plugins-test:read-file (string-append plugins-folder "/wrap/vendor/cadd/add.c"))))
 
-(test "an update whose module fails to load is reported and goes back to the previous commit, building it again"
-  (check-equal? '(car) (map condition-who (test-runner:reports-during (lambda () (plugins:update! 'wrap (plugins-test:short (cadddr wrap-commits)))))))
-  (check-equal? (caddr wrap-commits) (plugins:commit 'wrap))
-  (check-equal? (string-append (log-entry (cadddr wrap-commits) 0 "built\n") (log-entry (caddr wrap-commits) 0 "built\n"))
-    (build-log 'wrap)))
 
 (define broken-commit (plugins-test:commit! "broken" `(("build.ss" . "(display \"no compiler\\n\")\n(exit 3)\n")
                                                    ("src/broken.sls" . ,(plugins-test:module-text '((define (x) 1)))))))
@@ -124,18 +119,18 @@
       '(("build.ss" . "(when (file-exists? \"src/gen.sls\") (delete-file \"src/gen.sls\"))\n(unless (file-directory? \"out\") (mkdir \"out\"))\n(with-output-to-file \"out/gen.sls\" (lambda () (display \"#!tuna\\n(define (version) 3)\\n\")) 'replace)\n(display \"wrote out/gen.sls\\n\")\n"))
       '(("build.ss" . "(display \"no compiler\\n\")\n(exit 3)\n")))))
 
-(test "a build may write the plugin's main module, so Tuna looks for it after the build"
+(test "a build may write the plugin's main module, so Tuna looks for it after the build; the running module changes when Tuna restarts"
   (plugins-test:load-configuration! `((import (tuna)) (use-plugin gen (git ,(plugins-test:remote-url "gen")) (commit ,(plugins-test:short (car gen-commits))))))
   (check-equal? 1 (plugins-test:at-repl '(gen:version)))
   (plugins:update! 'gen (plugins-test:short (cadr gen-commits)))
-  (check-equal? 2 (plugins-test:at-repl '(gen:version)))
+  (check-equal? 1 (plugins-test:at-repl '(gen:version)))
   (check-equal? (log-entry (cadr gen-commits) 0 "wrote src/gen.sls\n") (build-log 'gen)))
 
 (test "a build that leaves no main module fails the update, which goes back to the previous commit and builds it again"
   (check-equal? '(update-plugin! "plugin gen holds no module (gen)")
     (raised (lambda () (plugins:update! 'gen (plugins-test:short (caddr gen-commits))))))
   (check-equal? (cadr gen-commits) (plugins:commit 'gen))
-  (check-equal? 2 (plugins-test:at-repl '(gen:version)))
+  (check-equal? 1 (plugins-test:at-repl '(gen:version)))
   (check-equal? (string-append (log-entry (caddr gen-commits) 0 "wrote out/gen.sls\n") (log-entry (cadr gen-commits) 0 "wrote src/gen.sls\n"))
     (build-log 'gen)))
 
@@ -143,7 +138,7 @@
   (check-equal? (failure 'update-plugin! 'gen 3 "no compiler")
     (raised (lambda () (plugins:update! 'gen (plugins-test:short (cadddr gen-commits))))))
   (check-equal? (cadr gen-commits) (plugins:commit 'gen))
-  (check-equal? 2 (plugins-test:at-repl '(gen:version)))
+  (check-equal? 1 (plugins-test:at-repl '(gen:version)))
   (check-equal? `((import (tuna)) (use-plugin gen (git ,(plugins-test:remote-url "gen")) (commit ,(cadr gen-commits))))
     (call-with-input-file (plugins-test:configuration-path) (lambda (p) (let loop () (let ([f (read p)]) (if (eof-object? f) '() (cons f (loop)))))))))
 

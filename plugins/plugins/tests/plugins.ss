@@ -287,25 +287,3 @@
     (check (string-prefix? "Exception in install-plugin!: plugin holder holds the library (plugins extra), a name Tuna keeps for itself"
              (raised-text (lambda () (plugins:install! `(use-plugin holder (git ,(format "file://~a" dir))))))))))
 
-;; The configuration's unload action pauses, so the cancel lands while
-;; the operation waits in that unload, after asking for it.
-(test "a reload cancelled while it waits for the configuration's unload still has the configuration read again"
-  (write-file! (path ".config" "tuna" "lib" "imported.sls") "#!tuna\n(define (name) 'imported)\n")
-  (write-file! (path ".config" "tuna" "init.ss") "(import (tuna) (imported))\n")
-  (plugins:load-configuration!)
-  (let ([release #f] [before (plugins:configuration-owner)])
-    (call-as-owner before
-      (lambda () (on-unload (lambda () (suspend (lambda (resume) (set! release resume)))))))
-    (let ([t (spawn-task (lambda (restore) (reload-modules! '((imported)))))]
-          [quiet (lambda (report c) (unless (cancelled? c) (report c)))])
-      (test-runner:wait-until (lambda () release))
-      (advice-add! report quiet)
-      (cancel-task t)
-      (yield)
-      (release void)
-      (check-equal? 'cancelled (car (ended t)))
-      (advice-remove! report quiet)
-      (test-runner:wait-until (lambda () (not (eq? before (plugins:configuration-owner)))))
-      (check (not (owner-live? before)))
-      (check (not (eq? before (plugins:configuration-owner))))
-      (check (owner-live? (plugins:configuration-owner))))))

@@ -1,6 +1,6 @@
 (import (tuna) (exit log) (exit keeper) (exit user))
 
-(on-unload (lambda () (exit/log:note! "configuration unloading")))
+(on-exit (lambda () (exit/log:note! "configuration exiting")))
 
 (advice-add! batch-ended
   (lambda (next)

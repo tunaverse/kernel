@@ -7,12 +7,12 @@
                                      [separate-stderr #t]))])
     (values status (utf8->string output) (utf8->string errors))))
 
-(test "an ordinary start leaves test-runner unloaded"
+(test "an ordinary start does not load test-runner"
   (let ([home (string-append (getenv "HOME") "/ordinary")])
     (test-runner:make-home! home)
     (call-with-output-file (string-append home "/.config/tuna/init.ss")
       (lambda (p)
-        (put-string p "(import (tuna))\n(call-with-output-file (string-append (getenv \"HOME\") \"/seen\") (lambda (p) (write (and (module-owner '(test-runner)) #t) p)) 'replace)\n(exit)\n"))
+        (put-string p "(import (tuna))\n(call-with-output-file (string-append (getenv \"HOME\") \"/seen\") (lambda (p) (write (and (member '(test-runner) (loaded-modules)) #t) p)) 'replace)\n(exit)\n"))
       'replace)
     (let-values ([(status output errors) (run-tuna home '())])
       (check-equal? 0 status)

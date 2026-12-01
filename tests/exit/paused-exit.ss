@@ -1,6 +1,6 @@
 (import (tuna) (test-runner) (exit log) (exit keeper) (exit user))
 
-(on-unload (lambda () (exit/log:note! "configuration unloading")))
+(on-exit (lambda () (exit/log:note! "configuration exiting")))
 
 (define exiting? #f)
 (define paused

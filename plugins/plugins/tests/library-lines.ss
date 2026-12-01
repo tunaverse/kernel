@@ -38,7 +38,7 @@
 (test "a module in lib/ wins over a library's of the same name"
   (check-equal? "from lib/" (plugins-test:at-repl '(begin (import (mine thing)) (mine-thing)))))
 
-(test "a library holding a Tuna module is refused, since a plugin's modules must be able to reload"
+(test "a library holding a Tuna module is refused, since a module's plugin is known only by a use-plugin line"
   (check-equal? "library chez-modular holds the Tuna module (modular); install it with a use-plugin line"
     (plugins-test:raised-message
       (lambda ()
@@ -64,13 +64,13 @@
   (check-equal? expected-library-line (raised-syntax `(library chez-adder (git ,(plugins-test/remotes:url "chez-adder")))))
   (check-equal? expected-library-line (raised-syntax '(library mine (local "~/src/mine") (commit "98df19e")))))
 
-(test "a library nothing asks for any more goes with the unused plugins"
+(test "a library a removed plugin still running uses stays with it until Tuna restarts"
   (plugins-test:at-repl `(use-plugin uses-extra (git ,(plugins-test/remotes:url "uses-extra"))))
   (check-equal? '("chez-adder" "chez-adder.installed" "chez-extra" "chez-extra.installed") (sort string<? (directory-list libraries-folder)))
   (plugins:remove! 'uses-extra)
   (plugins:remove-unused!)
-  (check-equal? '("chez-adder" "chez-adder.installed") (sort string<? (directory-list libraries-folder)))
-  (check-equal? '(sum odd) (plugins:installed)))
+  (check-equal? '("chez-adder" "chez-adder.installed" "chez-extra" "chez-extra.installed") (sort string<? (directory-list libraries-folder)))
+  (check-equal? '(sum odd uses-extra) (plugins:installed)))
 
 (test "a library line typed at the REPL replaces the configuration's for the session"
   (check-equal? '("the REPL's line for library chez-adder replaces that of the configuration"

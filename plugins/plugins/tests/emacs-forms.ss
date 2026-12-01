@@ -118,7 +118,7 @@
   (at-repl '(buffers-stub:enter!))
   (at-repl '(prog:mode))
   (check-equal? '(#t 0.1 2) (at-repl '(list (corfu:auto) (corfu:auto-delay) (corfu:auto-prefix))))
-  (check-equal? '(init) (owner-name (at-repl '(tables:owner keys:global "C-x m")))))
+  (check-equal? '(init) (at-repl '(tables:owner keys:global "C-x m"))))
 
 (test "require of the user's own module, keymap-unset, advice and savehist's variables take effect"
   (check-equal? '("/home/groucho/src" presenting #f y-or-n ((agenda week) 1))
@@ -132,7 +132,7 @@
   (at-repl '(import (my-commands)))
   (at-repl '(define my-commands:hello (lambda () "hi")))
   (check-equal? '("hi" ((repl) (my-commands)))
-    (at-repl '(list (my-commands:hello) (map (lambda (change) (owner-name (car change))) (definition-changes my-commands:hello))))))
+    (at-repl '(list (my-commands:hello) (map car (definition-changes my-commands:hello))))))
 
 (test "a module may define a name #!tuna provides, such as map"
   (plugins-test:write-lib-module! '(mapper) '((import (tables)) (tables:define-table map)))

@@ -33,7 +33,6 @@
 (plugins-test:write-file! (plugins-test:configuration-path) (string-append head tail))
 (define first-reports (test-runner:reports-during plugins:load-configuration!))
 
-
 (test "at start the line installs its plugin at the line's commit, and the configuration sets and overrides its definitions, with no report"
   (check-equal? '() first-reports)
   (check-equal? (car spell-commits) (plugins:commit 'spell))
@@ -52,7 +51,7 @@
   (check-equal? (format "~a\n~s~a" head (append vertico-line (list (list 'commit (car (plugins-test/remotes:commits "vertico"))))) tail)
     (plugins-test:read-file (plugins-test:configuration-path)))
   (check (memq 'vertico (plugins:installed)))
-  (check-equal? #f (module-owner '(vertico))))
+  (check (not (member '(vertico) (loaded-modules)))))
 
 (test "install! refuses a plugin the configuration has a line for"
   (check-equal? "the configuration has a line for the plugin" (plugins-test:raised-message (lambda () (plugins:install! vertico-line)))))
@@ -61,13 +60,13 @@
   (plugins-test:at-repl '(use-plugin vertico))
   (check-equal? 10 (plugins-test:at-repl '(vertico:count))))
 
-(test "update! checks out the newest commit, writes it into the line, and reloads the plugin's modules, keeping the configuration's override"
+(test "update! checks out the newest commit and writes it into the line, and loads nothing, so the running code changes when Tuna restarts"
   (let ([loads '()])
-    (define (note-load next name) (set! loads (cons (owner-name name) loads)) (next name))
+    (define (note-load next name) (set! loads (cons name loads)) (next name))
     (advice-add! module-loaded note-load)
     (plugins:update! 'spell)
     (advice-remove! module-loaded note-load)
-    (check-equal? '((spell)) loads))
+    (check-equal? '() loads))
   (check-equal? (cadr spell-commits) (plugins:commit 'spell))
   (check-equal? `(use-plugin spell (git ,(plugins-test/remotes:url "spell")) (commit ,(cadr spell-commits))) (line-of 'spell))
   (check-equal? "/home/groucho/words" (plugins-test:at-repl '(spell:dictionary-path)))
@@ -79,54 +78,19 @@
   (check-equal? `(use-plugin compat (commit ,(car (plugins-test/remotes:commits "compat")))) (line-of 'compat))
   (check-equal? "compat buffer" (plugins-test:at-repl '(consult:buffer))))
 
-(define flaky-commits (plugins-test/remotes:commits "flaky"))
-(define flaky-line `(use-plugin flaky (git ,(plugins-test/remotes:url "flaky")) (commit ,(car flaky-commits))))
-
-(test "when a module fails to load, the update is reported and the plugin goes back to its commit, its line unchanged"
-  (plugins:install! `(use-plugin flaky (git ,(plugins-test/remotes:url "flaky")) (commit ,(plugins-test:short (car flaky-commits)))))
-  (plugins-test:at-repl '(use-plugin flaky))
-  (check-equal? '(flaky) (map condition-who (test-runner:reports-during (lambda () (plugins:update! 'flaky)))))
-  (check-equal? 1 (plugins-test:at-repl '(flaky:version)))
-  (check-equal? (car flaky-commits) (plugins:commit 'flaky))
-  (check-equal? flaky-line (line-of 'flaky))
-  (check-equal? (format "commit nope not found in ~a" (plugins-test/remotes:url "flaky"))
-    (plugins-test:raised-message (lambda () (plugins:update! 'flaky "nope")))))
-
-(test "going back puts back only the plugin's own line, so a line another task wrote meanwhile stays"
-  (plugins-test:write-file! (plugins-test:home-path "src" "notes" "src" "notes.sls") (plugins-test:module-text '((define (where) "notes"))))
-  (let* ([before (lines)]
-         [installing (spawn-task (lambda (restore) (plugins:install! '(use-plugin notes (local "~/src/notes")))))])
-    (check-equal? '(flaky) (map condition-who (test-runner:reports-during (lambda () (plugins:update! 'flaky)))))
-    (join-task installing)
-    (check-equal? (append before '((use-plugin notes (local "~/src/notes")))) (lines))))
-
-(test "a line typed at the REPL has none in the configuration to put back, so going back takes out the line update! wrote"
-  (plugins:remove! 'flaky)
-  (plugins-test:at-repl `(use-plugin flaky (git ,(plugins-test/remotes:url "flaky")) (commit ,(plugins-test:short (car flaky-commits)))))
-  (let ([before (plugins-test:read-file (plugins-test:configuration-path))])
-    (check-equal? '(flaky) (map condition-who (test-runner:reports-during (lambda () (plugins:update! 'flaky)))))
-    (check-equal? before (plugins-test:read-file (plugins-test:configuration-path))))
-  (check-equal? 1 (plugins-test:at-repl '(flaky:version)))
-  (check-equal? (car flaky-commits) (plugins:commit 'flaky)))
-
-(test "remove! unloads the plugin's modules, comments out its line and deletes its folder"
+(test "remove! comments out the plugin's line, and a plugin whose modules are loaded keeps its folder and runs until Tuna restarts"
   (plugins:remove! 'vertico)
-  (check (not (memq 'vertico (plugins:installed))))
-  (check (not (file-exists? (string-append plugins-folder "/vertico"))))
   (check-equal? #f (line-of 'vertico))
-  (check-equal? "module (vertico) is unloaded" (plugins-test:raised-message (lambda () (plugins-test:at-repl '(vertico:count))))))
+  (check (memq 'vertico (plugins:installed)))
+  (check (file-exists? (string-append plugins-folder "/vertico")))
+  (check-equal? 10 (plugins-test:at-repl '(vertico:count))))
 
-(test "a line with a branch installs the branch's newest commit"
-  (plugins:install! `(use-plugin vertico (git ,(plugins-test/remotes:url "vertico")) (branch "dev")))
-  (plugins-test:at-repl '(use-plugin vertico))
-  (check-equal? 20 (plugins-test:at-repl '(vertico:count))))
 
 (test "remove-unused! deletes only the plugins with no line none of whose modules is loaded"
   (plugins:remove-unused!)
-  (check-equal? '(spell sources compat consult embark embark-consult notes vertico flaky) (plugins:installed))
+  (check-equal? '(spell sources compat consult embark embark-consult vertico) (plugins:installed))
   (check-equal? '("compat" "compat.installed" "consult" "consult.installed" "embark" "embark-consult" "embark-consult.installed"
-                  "embark.installed" "flaky" "flaky.installed" "notes.installed" "sources" "sources.installed" "spell"
-                  "spell.installed" "vertico" "vertico.installed")
+                  "embark.installed" "sources" "sources.installed" "spell" "spell.installed" "vertico" "vertico.installed")
     (sort string<? (directory-list plugins-folder))))
 
 (test "an import never installs: one no root answers raises"

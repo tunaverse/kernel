@@ -126,12 +126,12 @@
       (check-equal? 'refused (read-datum (string-append folder "/seen")))
       (check (not (file-exists? (string-append folder "/tuna/extra.so")))))))
 
-(test "exit's status is the process's, whichever thread calls it, even when input ends while modules unload"
+(test "exit's status is the process's, whichever thread calls it, even when input ends while exit actions run"
   (let ([folder (home "slow")])
     (write-file! (string-append folder "/.config/tuna/init.ss")
       (string-append
         "(import (tuna))\n(import (rename (only (chezscheme) sleep) (sleep chez:sleep)))\n"
-        "(on-unload (lambda () (chez:sleep (make-time 'time-duration 100000000 0))))\n(import (console))\n"))
+        "(on-exit (lambda () (chez:sleep (make-time 'time-duration 100000000 0))))\n(import (console))\n"))
     (for-each
       (lambda (form)
         (let ([r (program:start (program:tuna) folder '() '())])
@@ -187,10 +187,10 @@
 (define (note-file-form name)
   (format "(call-with-output-file (string-append (getenv \"HOME\") \"/~a\") (lambda (p) (write '~a p)) 'replace)" name name))
 
-(test "Ctrl-C exits an idle Tuna, which unloads its modules first"
+(test "Ctrl-C exits an idle Tuna, which runs its exit actions first"
   (let ([folder (home "interrupted-idle")])
     (write-file! (string-append folder "/.config/tuna/init.ss")
-      (string-append "(import (tuna))\n(on-unload (lambda () " (note-file-form "unloaded") "))\n" (note-file-form "ready") "\n"))
+      (string-append "(import (tuna))\n(on-exit (lambda () " (note-file-form "exited") "))\n" (note-file-form "ready") "\n"))
     (let ([r (program:start (program:tuna) folder '() '())])
       (test-runner:wait-until (lambda () (file-exists? (string-append folder "/ready"))))
       (test-runner:wait-until (lambda () (sleeping? (program:pid r))))
@@ -198,17 +198,17 @@
       (let-values ([(status output errors) (program:wait r)])
         (check-equal? 0 status)
         (check-equal? "" errors)
-        (check-equal? 'unloaded (read-datum (string-append folder "/unloaded")))))))
+        (check-equal? 'exited (read-datum (string-append folder "/exited")))))))
 
 (test "a second Ctrl-C stops the clean-up that holds an exit up, and Tuna exits"
   (let ([folder (home "interrupted-twice")])
     (write-file! (string-append folder "/.config/tuna/init.ss")
-      (string-append "(import (tuna))\n(on-unload (lambda () " (note-file-form "unloading") " (let spin () (spin))))\n" (note-file-form "ready") "\n"))
+      (string-append "(import (tuna))\n(on-exit (lambda () " (note-file-form "exiting") " (let spin () (spin))))\n" (note-file-form "ready") "\n"))
     (let ([r (program:start (program:tuna) folder '() '())])
       (test-runner:wait-until (lambda () (file-exists? (string-append folder "/ready"))))
       (test-runner:wait-until (lambda () (sleeping? (program:pid r))))
       (program:signal! r (processes:signal int))
-      (test-runner:wait-until (lambda () (file-exists? (string-append folder "/unloading"))))
+      (test-runner:wait-until (lambda () (file-exists? (string-append folder "/exiting"))))
       (program:signal! r (processes:signal int))
       (let-values ([(status output errors) (program:wait r)])
         (check-equal? 0 status)

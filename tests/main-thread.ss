@@ -42,29 +42,15 @@
   (let ([env (environment '(main-thread forker))])
     (set-box! (eval 'main-thread/forker:go env) #t)
     (let ([posted (eval 'main-thread/forker:posted env)])
-      (spin-until (lambda () (unbox posted)))))
-  (test-runner:wait-until (lambda () (pair? (owner-changes (module-owner '(main-thread forker))))))
-  (check-equal? '(unload-action) (map car (owner-changes (module-owner '(main-thread forker)))))
-  (unload-owner! (module-owner '(main-thread forker))))
+      (spin-until (lambda () (unbox posted)))
+      (let ([seen (eval 'main-thread/forker:seen env)])
+        (test-runner:wait-until (lambda () (unbox seen)))
+        (check-equal? '(main-thread forker) (unbox seen))))))
 
 (test "a thread forked as an owner acts for that owner"
-  (let* ([o (make-owner '(main-thread forking))] [seen #f])
+  (let* ([o '(main-thread forking)] [seen #f])
     (join-task (call-as-owner o (lambda () (fork-task (lambda (restore) (set! seen (current-owner)))))))
-    (check-equal? o seen)
-    (unload-owner! o)))
-
-(test "a thread a module forked is its instance's, so the instance's unload stops it"
-  (load-module! '(main-thread poster))
-  (let ([env (environment '(main-thread poster))])
-    (let ([go (eval 'main-thread/poster:go env)] [ran (eval 'main-thread/poster:ran env)])
-      (unload-owner! (module-owner '(main-thread poster)))
-      (set-box! go #t)
-      (load-module! '(main-thread poster))
-      (let ([env (environment '(main-thread poster))])
-        (set-box! (eval 'main-thread/poster:go env) #t)
-        (test-runner:wait-until (lambda () (unbox (eval 'main-thread/poster:ran env)))))
-      (check-equal? #f (unbox ran))))
-  (unload-owner! (module-owner '(main-thread poster))))
+    (check-equal? o seen)))
 
 (test "a quit ends runaway code unreported, and the code after it goes on"
   (let* ([started (box #f)] [t (spawn-task (lambda (restore) (set-box! started #t) (spin)))])
@@ -103,10 +89,9 @@
       (check-equal? '() reported))
     (check-equal? 'done (task-state t))))
 
-(test "a cancel ends a module's body, and the module is unloaded"
+(test "a cancel ends a module's body, and the module is not loaded"
   (check-raises cancelled? (load-module! '(main-thread runaway)))
-  ;; The failed body's unload ends between tasks, after the raise.
-  (test-runner:wait-until (lambda () (not (module-owner '(main-thread runaway))))))
+  (check (not (member '(main-thread runaway) (loaded-modules)))))
 
 (test "after a warning, the code that raised it goes on"
   (let ([reported (test-runner:reports-during (lambda () (check-equal? 'went-on (begin (warning 'careful "watch out") 'went-on))) 1)])
@@ -203,25 +188,6 @@
     (let ([reported (test-runner:reports-during (lambda () (join-task (fork-task (lambda (restore) (cancel-task signalled 'from-thread)))) (join-task signalled)) 0)])
       (check-equal? '() reported))
     (check-equal? 'from-thread (guard (c [(cancelled? c) (cancelled-reason c)]) (test-runner:join signalled)))))
-
-(test "unloading a module stops its paused tasks past their handlers, after running what it spawned before"
-  (clear-log!)
-  (load-module! '(main-thread waiter))
-  (let ([waiter (module-owner '(main-thread waiter))])
-    (call-as-owner waiter (lambda () ((eval 'main-thread/waiter:wait-forever (environment '(main-thread waiter))))))
-    (call-as-owner waiter (lambda () ((eval 'main-thread/waiter:later (environment '(main-thread waiter))) 'spawned-before)))
-    (unload-owner! waiter)
-    (check-equal? '(spawned-before) (log))
-    (check-equal? '() (filter (lambda (t) (eq? (task-owner t) waiter)) (live-tasks)))))
-
-(test "work an instance spawned before a reload was asked for runs before the reload begins"
-  (clear-log!)
-  (load-module! '(main-thread waiter))
-  (call-as-owner (module-owner '(main-thread waiter))
-    (lambda () ((eval 'main-thread/waiter:later (environment '(main-thread waiter))) 'reloaded-instance)))
-  (reload-modules! '((main-thread waiter)))
-  (check-equal? '(reloaded-instance) (log))
-  (unload-owner! (module-owner '(main-thread waiter))))
 
 (test "tick runs on the main thread about every thousand procedure calls, while advised"
   (let ([samples 0] [threads '()])

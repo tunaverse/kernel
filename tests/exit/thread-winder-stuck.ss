@@ -1,8 +1,8 @@
 (import (tuna) (exit log) (exit keeper) (exit user))
 
-(on-unload (lambda () (exit/log:note! "configuration unloading")))
+(on-exit (lambda () (exit/log:note! "configuration exiting")))
 
-;; The thread's task is in its body before exit begins, so the unload's
+;; The thread's task is in its body before exit begins, so exit's
 ;; stop lands there and its after-thunk runs.
 (suspend
   (lambda (resume)

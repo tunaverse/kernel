@@ -40,7 +40,6 @@
   (check-equal? '(((init) override) ((spell) define)) (plugins-test:changes-of spell:dictionary-path))
   (check-equal? '(((init) "en-GB")) (options:settings spell:language))
   (check-equal? '(((init) 80) ((prog) 90)) (options:settings fill:column))
-  (check-equal? '(advice override) (plugins-test:change-kinds (plugins:configuration-owner)))
   (check-equal? "Saves the file at a path." (definition-documentation saver:save!)))
 
 (test "the configuration's setting wins over a module's, and a module's is in effect where the configuration has none"
@@ -72,13 +71,13 @@
   (saver:save! "a")
   (check-equal? '(exclaim (announce "a") saved) (plugins-test:take-notes!)))
 
-(test "removing the configuration's advice at the REPL is the REPL's change, and a removal of one's own advice hides lower-ranked owners' too"
+(test "the REPL removes the configuration's advice and its own alike"
   (at-repl '(advice-remove! saver:save! announce))
-  (check-equal? '(((repl) removal) ((repl) advice) ((init) advice) ((saver) define)) (plugins-test:changes-of saver:save!))
+  (check-equal? '(((repl) advice) ((saver) define)) (plugins-test:changes-of saver:save!))
   (saver:save! "b")
   (check-equal? '(exclaim saved) (plugins-test:take-notes!))
   (at-repl '(advice-remove! saver:save! exclaim))
-  (check-equal? '(removal removal) (plugins-test:change-kinds (plugins:repl-owner)))
+  (check-equal? '(((saver) define)) (plugins-test:changes-of saver:save!))
   (saver:save! "c")
   (check-equal? '(saved) (plugins-test:take-notes!)))
 
@@ -91,7 +90,6 @@
   (eval-in-module '(define (check path) (plugins-test:note! (list 'new-check path))) '(spell))
   (at-repl '(held "b.txt"))
   (check-equal? '((new-check "b.txt")) (plugins-test:take-notes!))
-  (check-equal? '(define define define) (plugins-test:change-kinds (module-owner '(spell))))
   (check-equal? '(((init) override) ((spell) define)) (plugins-test:changes-of spell:dictionary-path)))
 
 (test "a new definition brings its own documentation"
@@ -100,43 +98,3 @@
   (eval-in-module '(define (save! path) path) '(saver))
   (check-equal? #f (definition-documentation saver:save!)))
 
-(test "reloading a module that defines hooks, options and tables keeps the entries, settings and table entries other owners made"
-  (define (noted path) (plugins-test:note! (list 'noted path)))
-  (hooks:add! saver:after-save noted)
-  (tables:set! saver:modes "rkt" 'racket)
-  (reload-modules! '((saver)))
-  (saver:save! "y")
-  (check-equal? '((announce "y") (noted "y")) (plugins-test:take-notes!))
-  (check-equal? '(30 racket) (list (saver:autosave-seconds) (tables:ref saver:modes "rkt")))
-  (hooks:remove! saver:after-save noted))
-
-(test "unloading a module takes its procedures' local hook entries out of every scope, and the configuration's read loads a new instance"
-  (let ([s1 (scopes:make)] [s2 (scopes:make)] [old (module-owner '(prog))])
-    (scopes:current s1)
-    (prog:mode)
-    (scopes:current s2)
-    (prog:mode)
-    (saver:save! "x")
-    (check-equal? '((announce "x") indent) (plugins-test:take-notes!))
-    (unload-owner! old)
-    (saver:save! "x")
-    (scopes:current s1)
-    (saver:save! "x")
-    (scopes:current #f)
-    (check-equal? '((announce "x") (announce "x")) (plugins-test:take-notes!))
-    (check (not (owner-live? old)))
-    (check (module-owner '(prog)))
-    (check (not (eq? old (module-owner '(prog)))))))
-
-(test "what other owners set in a module's options and tables is kept by name, so a new instance has it"
-  (options:set! fill:column 81)
-  (let ([old (module-owner '(fill))])
-    (unload-owner! old)
-    (check (not (owner-live? old)))
-    (check-equal? 81 (fill:column))
-    (check (assoc '(init) (options:settings fill:column))))
-  (tables:set! saver:modes "rkt" 'racket)
-  (let ([old (module-owner '(saver))])
-    (unload-owner! old)
-    (check (not (eq? old (module-owner '(saver)))))
-    (check-equal? 'racket (tables:ref saver:modes "rkt" #f))))

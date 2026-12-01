@@ -20,22 +20,21 @@
 (plugins:load-configuration!)
 (plugins-test:take-notes!)
 
-(test "update! writes only the commit into the line, replacing its commit or adding one after its source, and the configuration read again runs the config forms"
+(test "update! writes only the commit into the line, replacing its commit or adding one after its source, and runs nothing"
   (plugins:update! 'spell)
-  (check-equal? '((config "/usr/share/hunspell/en-GB") dict-config) (plugins-test:take-notes!))
+  (check-equal? '() (plugins-test:take-notes!))
   (plugins:update! 'dict)
-  (check-equal? '((config "/usr/share/hunspell/en-GB") dict-config) (plugins-test:take-notes!))
+  (check-equal? '() (plugins-test:take-notes!))
   (check-equal? (configuration (cadr spell-commits) "" (format " (commit ~s)" dict-commit))
     (plugins-test:read-file (plugins-test:configuration-path))))
 
-(test "remove! comments out the line, its config forms with it"
+(test "remove! comments out the line, its config forms with it, and a loaded plugin stays installed until Tuna restarts"
   (plugins:remove! 'spell)
-  (check-equal? '(dict-config) (plugins-test:take-notes!))
+  (check-equal? '() (plugins-test:take-notes!))
   (check-equal? (configuration (cadr spell-commits) "#;" (format " (commit ~s)" dict-commit))
     (plugins-test:read-file (plugins-test:configuration-path)))
-  (check-equal? '(dict) (plugins:installed)))
+  (check-equal? '(dict spell) (plugins:installed)))
 
-(test "the configuration read again runs neither a removed line nor its forms, and the plugin stays unloaded"
+(test "the configuration read again runs neither a removed line nor its forms"
   (plugins:load-configuration!)
-  (check-equal? '(dict-config) (plugins-test:take-notes!))
-  (check-equal? "module (spell) is unloaded" (plugins-test:raised-message (lambda () (plugins-test:at-repl '(spell:dictionary-path))))))
+  (check-equal? '(dict-config) (plugins-test:take-notes!)))

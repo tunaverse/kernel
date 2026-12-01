@@ -1,6 +1,6 @@
 (import (tuna) (timers) (exit log) (exit keeper) (exit user))
 
-(on-unload (lambda () (exit/log:note! "configuration unloading")))
+(on-exit (lambda () (exit/log:note! "configuration exiting")))
 
 (guard (c [#t (exit/log:note! "handler ran")])
   (dynamic-wind

@@ -32,7 +32,7 @@
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (shadowed)) (shadowed:where))))
   (check-equal? 'other (plugins-test:at-repl '(begin (import (other)) (other:name))))
   (check-equal? "the plugin" (plugins-test:at-repl '(begin (import (command-line)) (command-line:where))))
-  (check-equal? 'tuna (plugins:module-source '(command-line handled))))
+  (check-equal? 'tuna (plugins:module-source '(buffers spans))))
 
 (test "a module in lib/ replaces any of Tuna's own plugins but start and plugins, which load before any line"
   (let ([own (string-append (path-parent (car (command-line))) "/plugins")])
@@ -52,9 +52,7 @@
     (lambda (form) (check-equal? '(load-module! "not a module") (raised-text form)))
     '((import (tuna extra)) (import (only (tuna other) where)) (import (only (lang extra) where)))))
 
-(test "the owners' names, and names that would replace Chez's own, are not module names"
-  (check-equal? '("a module cannot be named (init)" "a module cannot be named (repl)")
-    (map (lambda (form) (cadr (raised-text form))) '((import (init)) (import (repl)))))
+(test "names that would replace Chez's own are not module names"
   (check-equal? '((import "a module cannot be named (csv7 tools)") (import "a module cannot be named (r6rs)"))
     (map raised-text '((import (csv7 tools)) (import (r6rs))))))
 
@@ -218,7 +216,10 @@
     (module counter (n bump!) (define n 0) (define (bump!) (set! n (+ n 1))))
     (import counter)
     (define (count) (bump!) n)
-    (define (text) "scoped")))
+    (define (text) "scoped")
+    (define-syntax define-thing
+      (syntax-rules ()
+        [(_ (name) body) (begin (define-public (name) body) (define-values () (values)))]))))
 (plugins-test:at-repl '(import (scoped)))
 
 (test "each module exports its prefix's %scope, and eval-in-module sees what a Chez module form in its body gives, not a variable such a form assigns"
@@ -228,25 +229,65 @@
   (check-equal? "attempt to reference assigned hence unexported library variable"
     (guard (c [(syntax-violation? c) (condition-message c)]) (eval-in-module 'n '(scoped)))))
 
-(test "eval-in-module's define of a module's procedure redefines it for the module, which is no change; a set! of it, or a define of a value or a new name, raises"
+(test "eval-in-module's define of a module's procedure redefines it; a set! of it, or a define of a value or of syntax, raises and names the restart that applies it"
   (eval-in-module '(define (text) "assigned") '(scoped))
   (check-equal? "assigned" (plugins-test:at-repl '(scoped:text)))
   (check-equal? "attempt to assign immutable variable"
     (guard (c [(syntax-violation? c) (condition-message c)]) (eval-in-module '(set! text (lambda () "set")) '(scoped))))
   (check-equal? "assigned" (plugins-test:at-repl '(scoped:text)))
   (check-equal? '(((scoped) define)) (plugins-test:changes-of scoped:text))
-  (check-equal? "(scoped) has no procedure fresh to redefine; values and new names change by reloading"
+  (check-equal? "fresh is a new value, not a procedure; restart Tuna to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define fresh 1) '(scoped)))))
-  (check-equal? "the new value of scoped:text is not a procedure; values change by reloading (scoped)"
+  (check-equal? "the new value of text is not a procedure; restart Tuna to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define text 5) '(scoped)))))
-  (check-equal? (list "invalid definition in immutable environment")
-    (guard (c [(syntax-violation? c) (list (condition-message c))]) (eval-in-module '(define-syntax y (syntax-rules () [(_) 1])) '(scoped)))))
+  (check-equal? "twice is a value, syntax or import of module (scoped); restart Tuna to apply it"
+    (plugins-test:raised-message (lambda () (eval-in-module '(define (twice x) (* 3 x)) '(scoped)))))
+  (check-equal? "car is a value, syntax or import of module (scoped); restart Tuna to apply it"
+    (plugins-test:raised-message (lambda () (eval-in-module '(define (car x) x) '(scoped)))))
+  (check-equal? "define-syntax defines syntax, a record type or values; restart Tuna to apply it"
+    (plugins-test:raised-message (lambda () (eval-in-module '(define-syntax y (syntax-rules () [(_) 1])) '(scoped)))))
+  (check-equal? 8 (eval-in-module '(twice 4) '(scoped))))
+
+(test "eval-in-module's define of a new name adds a procedure, which later forms in the module and procedures redefined after it call, and which the top level binds"
+  (eval-in-module '(define (helper x) (list 'helper x)) '(scoped))
+  (check-equal? '(helper 1) (eval-in-module '(helper 1) '(scoped)))
+  (eval-in-module '(define (count-down n) (if (= n 0) 'done (count-down (- n 1)))) '(scoped))
+  (check-equal? 'done (eval-in-module '(count-down 3) '(scoped)))
+  (eval-in-module '(define (text) (helper "new")) '(scoped))
+  (check-equal? '(helper "new") (plugins-test:at-repl '(scoped:text)))
+  (eval-in-module '(define (helper x) (list 'again x)) '(scoped))
+  (check-equal? '(again "new") (plugins-test:at-repl '(scoped:text)))
+  (eval-in-module '(define shout (lambda (x) (string-append x "!"))) '(scoped))
+  (check-equal? "hi!" (eval-in-module '(shout "hi") '(scoped)))
+  (check-equal? '(again 2) (plugins-test:at-repl '(scoped:helper 2)))
+  (check (memq 'scoped:helper (map car (module-definitions '(scoped)))))
+  (check-equal? '(((scoped) define)) (plugins-test:changes-of (plugins-test:at-repl 'scoped:helper))))
+
+(test "a form whose expansion only defines, such as a use of a macro built on define-public, adds what it defines"
+  (eval-in-module '(define-thing (greeting) "hello") '(scoped))
+  (check-equal? "hello" (eval-in-module '(greeting) '(scoped)))
+  (check-equal? "hello" (plugins-test:at-repl '(scoped:greeting))))
+
+(test "a begin's forms are evaluated in turn, so a begin of definitions defines each"
+  (eval-in-module '(begin (define (pa) 1) (define (pb) 2)) '(scoped))
+  (check-equal? '(1 2) (list (plugins-test:at-repl '(scoped:pa)) (plugins-test:at-repl '(scoped:pb))))
+  (check-equal? 3 (eval-in-module '(begin (pa) (+ (pa) (pb))) '(scoped))))
+
+(test "a definer form with a mistake raises the mistake, and a form that raises a syntax violation as it runs runs once"
+  (check-equal? "invalid syntax"
+    (plugins-test:raised-message (lambda () (eval-in-module '(define-thing (bad) (if)) '(scoped)))))
+  (let ([runs 0])
+    (check-equal? "ran"
+      (plugins-test:raised-message
+        (lambda ()
+          (eval-in-module `(let () ((quote ,(lambda () (set! runs (+ runs 1))))) (syntax-violation 'probe "ran" 'x))
+                          '(scoped)))))
+    (check-equal? 1 runs)))
 
 (test "eval-in-module names the module the code runs in, and refuses a module that is not loaded"
   (check-equal? '(scoped) (eval-in-module '(this-module) '(scoped)))
-  (unload-owner! (module-owner '(greet)))
   (check-equal? '(eval-in-module "not a loaded module")
-    (guard (c [#t (list (condition-who c) (plugins-test:message c))]) (eval-in-module '(text) '(greet)))))
+    (guard (c [#t (list (condition-who c) (plugins-test:message c))]) (eval-in-module '(text) '(never-loaded)))))
 
 (test "a tool advises a name chosen at run time, through a procedure it takes from the module's scope, as its own change"
   (plugins-test:write-lib-module! '(tool)
@@ -255,8 +296,8 @@
         (call-as-owner %self (lambda () ((eval-in-module `(lambda (p) (advice-add! ,name p)) module) proc))))))
   (plugins-test:at-repl '(import (tool)))
   (plugins-test:at-repl '(tool:run '(scoped) 'text (lambda (text) (list (text)))))
-  (check-equal? '("assigned") (plugins-test:at-repl '(scoped:text)))
-  (check-equal? '(advice define) (map car (owner-changes (module-owner '(tool))))))
+  (check-equal? '((again "new")) (plugins-test:at-repl '(scoped:text)))
+  (check-equal? '(((tool) advice) ((scoped) define)) (plugins-test:changes-of scoped:text)))
 
 (test "a module cannot define %scope"
   (plugins-test:write-lib-module! '(rescope) '((define (%scope) 1)))

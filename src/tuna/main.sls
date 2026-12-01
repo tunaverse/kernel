@@ -91,7 +91,6 @@
                              [interaction-environment chez-top-level])
                 (compile-library source object)))))))
     (start-top-level!)
-    (install-exit-runner!)
     ;; Imported at the top level, so the top level gets its compile-time
     ;; information as well as its body. Nothing would ever run after a
     ;; start module that failed to load.
