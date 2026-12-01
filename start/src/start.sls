@@ -24,30 +24,56 @@
 (define (%spawn-exiting thunk)
   (spawn-task (lambda (restore) (guard (c [#t (report c) (exit 1)]) (thunk)))))
 
-;; Installs pause for git and builds, and a module's body cannot pause, so
-;; the configuration is read in a task of its own.
-(let* ([program (normal-path (car (command-line)))]
-       [arguments (cdr (command-line))]
-       [home (normal-path (or (getenv "HOME") (errorf 'start "HOME is not set")))]
-       [config (%folder "XDG_CONFIG_HOME" (string-append home "/.config"))]
-       [data (%folder "XDG_DATA_HOME" (string-append home "/.local/share"))]
-       [cache (%folder "XDG_CACHE_HOME" (string-append home "/.cache"))]
-       [init (let ([given (%flag-value "--config=" arguments)])
-               (if given (normal-path given) (string-append config "/tuna/init.ss")))])
-  (command-line-arguments
-    (remp (lambda (a) (or (string-prefix? "--config=" a) (string-prefix? "--test-file=" a) (string=? a "--install")))
-          (%before-test arguments)))
-  (if (member "--install" arguments)
-      (plugins:start-install! program home init (string-append data "/tuna") (string-append cache "/tuna"))
-      (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna")))
-  (cond
-    [(member "--install" arguments) (spawn-task (lambda (restore) (exit (if (plugins:install-all!) 0 1))))]
-    [(member "--test" arguments)
-     => (lambda (tail) (%spawn-exiting (lambda () (exit (if (test-runner:run-paths (cdr tail)) 0 1)))))]
-    [(%flag-value "--test-file=" arguments)
-     => (lambda (file)
-          (%spawn-exiting
-            (lambda ()
-              (plugins:load-configuration!)
-              (test-runner:evaluate-file file))))]
-    [else (spawn-task (lambda (restore) (plugins:load-configuration!)))]))
+(define %usage
+  "Usage: tuna [FLAG]... [ARGUMENT]...
+
+  --config=FILE         read FILE as the configuration, not ~/.config/tuna/init.ss
+  --install             install the libraries Tuna's own plugins name, compile every plugin, and exit
+  --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
+  --test-file=FILE      run one test file in this Tuna
+  --version             print the version and exit, if it is the only argument
+  --script FILE ARG...  run a Chez Scheme script as scheme --script does, if it comes first
+  --start=FOLDER        load start from FOLDER before the install's, if it comes first
+  -h, --help            print this and exit
+
+The plugins the configuration loads read the other arguments, and may take flags of their own.
+")
+
+(define (%help-asked? arguments)
+  (let ([own (%before-test arguments)])
+    (or (member "--help" own) (member "-h" own))))
+
+;; The configuration may rewrite the user's saved data, so asking for the
+;; usage must not load it.
+(if (%help-asked? (cdr (command-line)))
+    (begin
+      (put-string (current-output-port) %usage)
+      (flush-output-port (current-output-port))
+      (spawn-task (lambda (restore) (exit 0))))
+    ;; Installs pause for git and builds, and a module's body cannot pause, so
+    ;; the configuration is read in a task of its own.
+    (let* ([program (normal-path (car (command-line)))]
+           [arguments (cdr (command-line))]
+           [home (normal-path (or (getenv "HOME") (errorf 'start "HOME is not set")))]
+           [config (%folder "XDG_CONFIG_HOME" (string-append home "/.config"))]
+           [data (%folder "XDG_DATA_HOME" (string-append home "/.local/share"))]
+           [cache (%folder "XDG_CACHE_HOME" (string-append home "/.cache"))]
+           [init (let ([given (%flag-value "--config=" arguments)])
+                   (if given (normal-path given) (string-append config "/tuna/init.ss")))])
+      (command-line-arguments
+        (remp (lambda (a) (or (string-prefix? "--config=" a) (string-prefix? "--test-file=" a) (string=? a "--install")))
+              (%before-test arguments)))
+      (if (member "--install" arguments)
+          (plugins:start-install! program home init (string-append data "/tuna") (string-append cache "/tuna"))
+          (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna")))
+      (cond
+        [(member "--install" arguments) (spawn-task (lambda (restore) (exit (if (plugins:install-all!) 0 1))))]
+        [(member "--test" arguments)
+         => (lambda (tail) (%spawn-exiting (lambda () (exit (if (test-runner:run-paths (cdr tail)) 0 1)))))]
+        [(%flag-value "--test-file=" arguments)
+         => (lambda (file)
+              (%spawn-exiting
+                (lambda ()
+                  (plugins:load-configuration!)
+                  (test-runner:evaluate-file file))))]
+        [else (spawn-task (lambda (restore) (plugins:load-configuration!)))])))
