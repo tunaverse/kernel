@@ -21,6 +21,5 @@ if [ "$status" -ne 0 ] || [ -s "$home/errors" ]; then
   echo "tuna --install failed with status $status" >&2
   exit 1
 fi
-rm -rf "$bin/plugins-cache" "$bin/start-cache"
+rm -rf "$bin/plugins-cache"
 cp -R "$home/.cache/tuna/library" "$bin/plugins-cache"
-cp -R "$home/.cache/tuna/start$(cd "$bin" && pwd)/start" "$bin/start-cache"

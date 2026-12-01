@@ -17,7 +17,7 @@
        (let-values ([(start-roots arguments) (start-roots program arguments)])
          (command-line (cons program arguments))
          (command-line-arguments arguments)
-         (start start-roots own-directories))
+         (load-start-plugin start-roots own-directories))
        (run-main-loop)]))
 
   (define (script-arguments arguments)
@@ -39,24 +39,25 @@
         [home (string-append home "/.cache/tuna")]
         [else (fprintf (console-error-port) "tuna: HOME is not set\n") (chez-exit 1)])))
 
-  ;; A start folder may hold start.sls alone; the install's folder still
-  ;; gives what it does not, such as the plugin manager. Each start folder
-  ;; compiles to objects of its own: Chez loads an object newer than its
-  ;; source, so one shared folder would run whichever start module compiled
-  ;; last.
+  ;; A shipped plugin's objects go where the plugin manager keeps them, so
+  ;; none compiles twice. A folder given by --start= may hold start.sls
+  ;; alone, as the shipped plugins still give what it does not. It compiles
+  ;; to objects of its own: Chez loads an object newer than its source, so
+  ;; a shared folder would run whichever start module compiled last.
   (define (start-roots program arguments)
     (let* ([flag "--start="]
-           [install (string-append (path-parent program) "/start")]
            [given? (and (pair? arguments) (string-prefix? flag (car arguments)))]
-           [folders (if given?
-                        (list (absolute (substring (car arguments) (string-length flag) (string-length (car arguments))))
-                              install)
-                        (list install))]
-           [cache (cache-root)])
-      (values (map (lambda (folder) (cons folder (string-append cache "/start" folder))) folders)
-              (if given? (cdr arguments) arguments))))
+           [cache (cache-root)]
+           [plugins (string-append (path-parent program) "/plugins")]
+           [shipped (map (lambda (id) (cons (string-append plugins "/" id "/src") (string-append cache "/library/" id)))
+                         (filter (lambda (id) (file-directory? (string-append plugins "/" id "/src")))
+                                 (sort string<? (guard (c [(i/o-error? c) '()]) (directory-list plugins)))))])
+      (if given?
+          (let ([folder (absolute (substring (car arguments) (string-length flag) (string-length (car arguments))))])
+            (values (cons (cons folder (string-append cache "/start" folder)) shipped) (cdr arguments)))
+          (values shipped arguments))))
 
-  (define (start start-roots own-directories)
+  (define (load-start-plugin start-roots own-directories)
     (compile-file-message #f)
     (optimize-level 2)
     (install-module-lookup! own-directories start-roots)

@@ -63,7 +63,7 @@
         (check-equal? 0 status)))
     (shell "mkdir" "-p" bin)
     (shell "cp" (program:tuna) (string-append bin "/tuna"))
-    (shell "cp" "-R" (string-append installed "/plugins") (string-append installed "/start") bin)
+    (shell "cp" "-R" (string-append installed "/plugins") bin)
     (shell "ln" "-s" (string-append installed "/libraries") (string-append bin "/libraries"))
     (shell "mkdir" "-p" (string-append bin "/plugins/own/src"))
     (write-file! (string-append bin "/plugins/own/src/own.sls") "#!tuna\n(define (where) \"beside the program\")\n")
@@ -77,6 +77,39 @@
           (check-equal? "" errors)
           (check-equal? "beside the program" (read-datum (string-append folder "/seen")))))
       (list (string-append bin "/tuna") (string-append folder "/linked-tuna")))))
+
+(test "start is the install's plugins/start, as every shipped plugin is found in plugins/"
+  (let ([folder (home "shipped-start")])
+    (write-file! (string-append folder "/.config/tuna/init.ss")
+      "(import (tuna))\n(call-with-output-file (string-append (getenv \"HOME\") \"/seen\") (lambda (p) (write (list (module-file '(start)) (module-file '(plugins))) p)) 'replace)\n(exit)\n")
+    (let-values ([(status output errors) (program:run folder '())])
+      (check-equal? 0 status)
+      (check-equal? "" errors)
+      (let ([installed (path-parent (program:tuna))])
+        (check-equal? (list (string-append installed "/plugins/start/src/start.sls")
+                            (string-append installed "/plugins/plugins/src/plugins.sls"))
+          (read-datum (string-append folder "/seen")))))))
+
+(test "--start=FOLDER loads start from FOLDER, the install gives what FOLDER does not hold, and the next run without it loads the install's start"
+  (let* ([folder (home "own-start")] [own (string-append folder "/own")])
+    (mkdir own)
+    (write-file! (string-append own "/start.sls")
+      (string-append
+        "#!tuna\n(import (plugins))\n"
+        "(call-with-output-file (string-append (getenv \"HOME\") \"/seen\")\n"
+        "  (lambda (p) (write (list 'own (command-line-arguments) (module-file '(plugins))) p)) 'replace)\n"
+        "(spawn-task (lambda (restore) (exit 0)))\n"))
+    (write-file! (string-append folder "/.config/tuna/init.ss")
+      "(call-with-output-file (string-append (getenv \"HOME\") \"/seen\") (lambda (p) (write 'configuration p)) 'replace)\n(exit)\n")
+    (let-values ([(status output errors) (program:run folder (list (string-append "--start=" own) "notes.org"))])
+      (check-equal? 0 status)
+      (check-equal? "" errors)
+      (check-equal? (list 'own '("notes.org") (string-append (path-parent (program:tuna)) "/plugins/plugins/src/plugins.sls"))
+        (read-datum (string-append folder "/seen"))))
+    (let-values ([(status output errors) (program:run folder '())])
+      (check-equal? 0 status)
+      (check-equal? "" errors)
+      (check-equal? 'configuration (read-datum (string-append folder "/seen"))))))
 
 (test "Tuna's own names are never looked for in the working folder"
   (let ([folder (home "working")])

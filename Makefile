@@ -13,7 +13,7 @@ build:
 	$(SCHEME) -q --script build.ss
 
 test: exe
-	build/bin/tuna --test tests start plugins/*
+	build/bin/tuna --test tests plugins/*
 
 # Not part of test, since it builds Tuna a second time.
 check-rebuild: exe
@@ -32,9 +32,7 @@ exe: build
 	cd build/boot && ld -r -b binary -z noexecstack -o boot-files.o petite.boot scheme.boot tuna.boot
 	cc -O2 -I$(CHEZ_DIR) -o build/bin/tuna boot/main.c build/boot/boot-files.o \
 	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a -lm -ltinfo
-	rm -rf build/bin/start build/bin/start-cache build/bin/plugins build/bin/plugins-cache
-	cp -R start/src build/bin/start
-	cp start/tuna.deps build/bin/start/tuna.deps
+	rm -rf build/bin/plugins build/bin/plugins-cache
 	cp -R plugins build/bin/plugins
 	sh boot/build-plugins.sh build/bin/tuna
 

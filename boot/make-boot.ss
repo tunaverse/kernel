@@ -2,7 +2,7 @@
 (library-directories
   '(("src" . "build/obj/src") ("lib/chez-lang/src" . "build/obj/lib/chez-lang/src")))
 (compile-file-message #f)
-(compile-file "boot/start.ss" "build/obj/boot/start.so")
+(compile-file "boot/scheme-start.ss" "build/obj/boot/scheme-start.so")
 
 (define (library-names root)
   (let walk ([dir root] [prefix '()])
@@ -41,7 +41,7 @@
 ;; The base boot files include the compiler, so Tuna can evaluate code
 ;; live. vfasl starts faster than plain fasl.
 (apply make-boot-file "build/boot/fasl/tuna.boot" '("scheme" "petite")
-  (append (map library-object-filename ordered) '("build/obj/boot/start.so")))
+  (append (map library-object-filename ordered) '("build/obj/boot/scheme-start.so")))
 (vfasl-convert-file (string-append chez-directory "/petite.boot") "build/boot/petite.boot" '())
 (vfasl-convert-file (string-append chez-directory "/scheme.boot") "build/boot/scheme.boot" '("petite"))
 (vfasl-convert-file "build/boot/fasl/tuna.boot" "build/boot/tuna.boot" '("scheme" "petite"))
