@@ -5,6 +5,7 @@
                   plugin-line? line-id index-module? install-plugin! update-plugin! remove-plugin!
                   remove-unused-plugins! installed-plugins plugin-commit module-plugin-source
                   configuration-file module-file-of install-own-libraries! own-plugin-ids
+                  changed-modules changed-libraries
                   reached-left-out unavailable-library-of build-failure-of test-library-names failure-text)
   (define main-thread (get-thread-id))
 
@@ -44,6 +45,23 @@
     (filter (lambda (name) (under? folder (library-source name))) (library-list)))
 
   (define (module-file-of name) (library-source name))
+
+  ;; A failed reload deletes the objects it wrote, so a library with no
+  ;; object is one whose last change has not loaded.
+  (define (changed-source name)
+    (let-values ([(source object found?)
+                  (default-library-search-handler 'import name (search-roots (car name)) (library-extensions))])
+      (and source
+           (or (not found?) (time>? (file-modification-time source) (file-modification-time object)))
+           source)))
+
+  (define (changed-modules) (filter changed-source (loaded-modules)))
+
+  (define (changed-libraries)
+    (filter (lambda (name)
+              (let ([source (changed-source name)])
+                (and source (not (tuna-file? source)))))
+            (library-list)))
 
   ;; The kernel's own entries, kept by Chez's property list, since they are
   ;; the process's and outlive this module's reload.
@@ -1426,6 +1444,16 @@
 
 (define %configuration (box #f))
 (define %imported (box '()))
+(define %configuration-time (box #f))
+
+(define (%configuration-file-time)
+  (let ([file (%configuration-file)])
+    (and (file-exists? file) (file-modification-time file))))
+
+(define (%configuration-changed?)
+  (and (unbox %configuration)
+       (let ([read (unbox %configuration-time)] [now (%configuration-file-time)])
+         (not (if (and read now) (time=? read now) (eq? read now))))))
 
 (define-condition-type &left-out &error %make-left-out left-out?
   (plugin left-out-plugin) (library left-out-library))
@@ -1537,23 +1565,30 @@
 
 ;; A read error ends the configuration: after it, where the next form
 ;; starts is unknown.
+;;
+;; Code acting as the configuration that asks for the read only asks for
+;; its own unload, since waiting would wait for its own end; the read then
+;; goes on in a task of the plugin manager's, once that unload is done.
 (define (%read-configuration!)
   (let ([old (unbox %configuration)])
-    (when old (unload-owner! old)))
-  (let ([o (make-owner '(init))])
-    (set-box! %configuration o)
-    (set-box! %imported '())
-    (call-as-owner o
-      (lambda ()
-        (call-reporting #f
-          (lambda ()
-            (read-configuration-lines!)
-            (let ([file (%configuration-file)])
-              (when (file-exists? file)
-                (%read-annotated-forms file
-                  (lambda (form) (call-reporting form (lambda () (eval-form form)) void))))))
-          void)))
-    (configuration-loaded)))
+    (when old (unload-owner! old))
+    (if (and old (owner-live? old))
+        (call-as-owner %self (lambda () (spawn-task (lambda (restore) (load-configuration!)))))
+        (let ([o (make-owner '(init))])
+          (set-box! %configuration o)
+          (set-box! %imported '())
+          (set-box! %configuration-time (%configuration-file-time))
+          (call-as-owner o
+            (lambda ()
+              (call-reporting #f
+                (lambda ()
+                  (read-configuration-lines!)
+                  (let ([file (%configuration-file)])
+                    (when (file-exists? file)
+                      (%read-annotated-forms file
+                        (lambda (form) (call-reporting form (lambda () (eval-form form)) void))))))
+                void)))
+          (configuration-loaded)))))
 
 ;;; The turn
 
@@ -1595,6 +1630,15 @@
     (%on-leave
       (lambda () (%take-turn!) (%read-configuration!))
       (lambda () (%give-turn! me)))))
+
+;; Chez keeps a plain library's instance for the process, so a changed
+;; one is only named, for a restart. A reload that unloads a module the
+;; configuration imports has read the configuration again already.
+(define (reload!)
+  (let ([modules (changed-modules)] [configuration? (%configuration-changed?)] [libraries (changed-libraries)])
+    (unless (null? modules) (reload-modules! modules))
+    (when (%configuration-changed?) (load-configuration!))
+    (values modules configuration? libraries)))
 
 (define (%reader)
   (spawn-task

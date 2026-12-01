@@ -126,3 +126,16 @@
     (reload-modules! '((spelling)))
     (check-equal? before (plugins:configuration-owner))
     (check-equal? 1 (plugins-test:at-repl '(speller:n)))))
+
+(test "the configuration's own code reads it again, and the configuration read is live"
+  (plugins-test:load-configuration! '((import (tuna) (plugins)) (define generation 1)))
+  (let ([before (plugins:configuration-owner)])
+    (plugins-test:write-configuration! '((import (tuna) (plugins)) (define generation 2)))
+    (check-equal? '()
+      (test-runner:reports-during
+        (lambda ()
+          (guard (c [(unloaded? c) (void)])
+            (plugins-test:as-configuration '(plugins:load-configuration!))))))
+    (test-runner:wait-until (lambda () (not (eq? before (plugins:configuration-owner)))))
+    (check (owner-live? (plugins:configuration-owner)))
+    (check-equal? 2 (plugins-test:at-repl 'generation))))
