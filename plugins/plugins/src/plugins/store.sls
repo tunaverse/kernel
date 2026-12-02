@@ -13,6 +13,7 @@
     paths-differ?
     folder-commits
     use-entry!
+    try-use-entry
     entry-built?
     prune-entry!
     fill-plugin-folder!
@@ -195,21 +196,34 @@
                 (unlock-file! build))
               (loop))))))
 
+  (define (try-use-entry folder)
+    (and (entry-built? folder)
+         (let ([use (try-lock-file! (string-append folder ".lock") 'shared)])
+           (and use
+                (if (entry-built? folder)
+                    use
+                    (begin (unlock-file! use) #f))))))
+
   ;; Only a folder no Tuna runs from or builds is deleted; the lock files
   ;; stay, since a Tuna that opened one before its deletion would lock a
-  ;; file no other Tuna sees.
-  (define (prune-entry! folder)
-    (let ([build (try-lock-file! (string-append folder ".build.lock") 'exclusive)])
-      (and build
-           (let ([use (try-lock-file! (string-append folder ".lock") 'exclusive)])
-             (if use
-                 (begin
-                   (delete-file (built-mark folder) #f)
-                   (delete-tree folder)
-                   (unlock-file! use)
-                   (unlock-file! build)
-                   #t)
-                 (begin (unlock-file! build) #f))))))
+  ;; file no other Tuna sees. clean! deletes what belongs with the folder
+  ;; outside it, under both locks, so no filling Tuna is using it.
+  (define prune-entry!
+    (case-lambda
+      [(folder) (prune-entry! folder (lambda (folder) (void)))]
+      [(folder clean!)
+       (let ([build (try-lock-file! (string-append folder ".build.lock") 'exclusive)])
+         (and build
+              (let ([use (try-lock-file! (string-append folder ".lock") 'exclusive)])
+                (if use
+                    (begin
+                      (delete-file (built-mark folder) #f)
+                      (delete-tree folder)
+                      (clean! folder)
+                      (unlock-file! use)
+                      (unlock-file! build)
+                      #t)
+                    (begin (unlock-file! build) #f)))))]))
 
   ;;; Filling a folder
 
