@@ -1,0 +1,55 @@
+(import (tuna) (test) (test-runner) (plugins-test))
+
+(define tree (path-parent (test-runner:plugins-folder)))
+
+(define c1 (plugins-test:commit! "checked" (list (plugins-test:plugin-file "alpha" '((define (who) "a1"))))))
+(define url (plugins-test:remote-url "checked"))
+
+(test "tuna --install compiles what the configuration reaches without running it: a set with web opens no port"
+  (let ([home (plugins-test:scenario "web")])
+    (plugins-test:write-scenario-init! home `((source tuna (local ,tree)) (import (tuna)) (use-plugin web)))
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") 'shared)])
+      (check-equal? 0 status)
+      (check-equal? "" errors)
+      (check (not (plugins-test:contains? output "Tuna is at")))
+      (check (pair? (filter (lambda (f) (plugins-test:contains? f "/web.so"))
+                            (plugins-test:files-under (plugins-test:scenario-file home ".cache" "tuna" "compiled"))))))))
+
+(test "the check of an update runs in a Tuna of its own from one copy of the configuration per configuration, and a module that does not compile writes nothing and is named"
+  (let ([home (plugins-test:scenario "broken")])
+    (let-values ([(status result errors)
+                  (plugins-test:start-scenario home `((source checked (git ,url) (commit ,c1)) (import (tuna) (alpha))) '((alpha:who)))])
+      (check-equal? '("a1") result))
+    (plugins-test:commit! "checked" (list (plugins-test:plugin-file "alpha" '((define (who) (let ((x)) x))))))
+    (let ([before (plugins-test:read-file (plugins-test:scenario-init home))])
+      (let-values ([(status result errors)
+                    (plugins-test:start-scenario home `((source checked (git ,url) (commit ,c1)) (import (tuna) (alpha)))
+                      '((guard (c [#t (apply format (condition-message c) (condition-irritants c))]) (plugins:check! (plugins:plan-update-all)) 'checked)))])
+        (check (plugins-test:contains? (car result) "the new configuration does not compile"))
+        (check (plugins-test:contains? (car result) "module (alpha) does not compile")))
+      (check (plugins-test:contains? (plugins-test:read-file (plugins-test:scenario-init home)) (format "(commit ~s)" c1)))
+      (let ([copies (filter (lambda (f) (plugins-test:contains? f "/check/"))
+                            (plugins-test:files-under (plugins-test:scenario-file home ".cache" "tuna" "check")))])
+        (check-equal? 1 (length (filter (lambda (f) (string=? (path-last f) "init.ss")) copies)))))))
+
+(test "tuna --install fails, naming each, on a line no source holds and an import nothing provides"
+  (let ([home (plugins-test:scenario "unresolved")])
+    (plugins-test:write-scenario-init! home `((source checked (git ,url) (commit ,c1)) (import (tuna)) (use-plugin zeta) (import (omega))))
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
+      (check-equal? 1 status)
+      (check (plugins-test:contains? output "plugin zeta cannot be installed: no source holds zeta"))
+      (check (plugins-test:contains? output "module (omega) does not compile")))))
+
+(test "the check of an update after which a plugin the configuration imports has no source fails, and writes nothing"
+  (let ([home (plugins-test:scenario "gone")]
+        [r1 (plugins-test:commit! "moving-out" (list (plugins-test:plugin-file "eta" '((define (who) "e1")))))])
+    (let ([moving (plugins-test:remote-url "moving-out")])
+      (let-values ([(status result errors)
+                    (plugins-test:start-scenario home `((source moving (git ,moving) (commit ,r1)) (import (tuna) (eta))) '((eta:who)))])
+        (check-equal? '("e1") result))
+      (plugins-test:commit! "moving-out" (list (cons "plugins/eta/src/eta.sls" #f) (plugins-test:plugin-file "other" '((define (who) "o")))))
+      (let-values ([(status result errors)
+                    (plugins-test:start-scenario home `((source moving (git ,moving) (commit ,r1)) (import (tuna) (eta)))
+                      '((guard (c [#t 'refused]) (plugins:check! (plugins:plan-update-all)) 'checked)))])
+        (check-equal? '(refused) result))
+      (check (plugins-test:contains? (plugins-test:read-file (plugins-test:scenario-init home)) (format "(commit ~s)" r1))))))

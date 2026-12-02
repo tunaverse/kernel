@@ -1,7 +1,7 @@
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define adder-commits (plugins-test/remotes:commits "chez-adder"))
-(define libraries-folder (plugins-test:home-path ".local" "share" "tuna" "libraries"))
+(define libraries-folder (string-append (plugins:store) "/libraries"))
 (define (warnings-during thunk) (map plugins-test:message (test-runner:reports-during thunk)))
 
 (define first-reports
@@ -17,11 +17,13 @@
   (check-equal? 3 (plugins-test:at-repl '(sum:total 1 2)))
   (check-equal? "3" (plugins-test:at-repl '(total:version)))
   (check-equal? 5 (plugins-test:at-repl '(begin (import (adder)) (adder-sum 2 3))))
-  (check-equal? (caddr adder-commits) (plugins-test:git! (string-append libraries-folder "/chez-adder") "rev-parse" "HEAD")))
+  (check (file-exists? (string-append libraries-folder "/chez-adder/" (caddr adder-commits) ".built"))))
 
-(test "a library's build runs in its folder with SCHEME set to Tuna's own Chez, and Chez compiles it into the library's own object folder"
+(test "a library's build runs in its folder with SCHEME set to Tuna's own Chez, and Chez compiles it into the configuration's compiled folder, never into the library's"
   (check-equal? (scheme-version) (plugins-test:at-repl 'adder-built-with))
-  (check (file-exists? (string-append libraries-folder "/chez-adder/build/obj/src/adder.so"))))
+  (check-equal? '() (filter (lambda (f) (plugins-test:contains? f ".so")) (plugins-test:files-under (string-append libraries-folder "/chez-adder/" (caddr adder-commits)))))
+  (check (exists (lambda (f) (plugins-test:contains? f (format "/libraries/chez-adder/~a/build/obj/src/adder.so" (caddr adder-commits))))
+                 (plugins-test:files-under (getenv "TUNA_COMPILED")))))
 
 (test "when no commit asked for descends from all the others the library is refused, naming the line to add, and the loaded library stays"
   (check-equal?

@@ -1,736 +1,27 @@
 #!tuna
-(import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions))
+(import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
+        (plugins store) (plugins locks) (plugins process)
+        (only (tuna version) tuna-version)
+        (only (lang language) call-with-library-lock))
 
-(module %manager (start-plugins! read-configuration-lines! read-configuration-line! configuration-line read-repl-line! raise-line-failure
-                  plugin-line? line-id index-module? install-plugin! update-plugin! remove-plugin!
-                  remove-unused-plugins! installed-plugins plugin-commit module-plugin-source
-                  configuration-file module-file-of install-own-libraries! own-plugin-ids refresh-roots!
-                  reached-left-out unavailable-library-of build-failure-of test-library-names failure-text)
+(module %manager (start-plugins! read-configuration! configuration-line read-repl-form! raise-line-failure
+                  reach-names! reach-failure configuration-file module-file-of module-plugin-source
+                  install-plugin! remove-plugin! remove-unused-plugins! reached-plugins plugin-commit
+                  available-plugins plugin-entries plugin-history
+                  make-update-all-plan make-source-update-plan make-plugin-update-plan make-go-back-plan
+                  check-plan! apply-plan! install-everything! failure-text
+                  update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
+                  plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
+                  source-switch? source-switch-name source-switch-from source-switch-to
+                  store-folder compiled-folder-of source-names-in-order)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
     (unless (eqv? (get-thread-id) main-thread)
       (assertion-violation who "only the main thread installs and removes plugins")))
 
-  (define (report-safely c) (report c))
-
   (define (report-warning who text)
     (report (condition (make-warning) (make-who-condition who) (make-message-condition text))))
-
-  (define cache-root #f)
-
-  ;; A module (x ...) is only ever plugin x's, and (x-test ...) only its
-  ;; tests', so of Tuna's own plugins only that root is searched for it.
-  (define (library-source name)
-    (let-values ([(source object found?)
-                  (default-library-search-handler 'import name (search-roots (car name)) (library-extensions))])
-      source))
-
-  (define other-roots #f)
-  (define own-roots (make-eq-hashtable))
-
-  (define (search-roots part)
-    (if other-roots
-        (let ([own (hashtable-ref own-roots part #f)])
-          (if own (append other-roots (list own)) other-roots))
-        (library-directories)))
-
-  (define (found-library-source name) (library-source name))
-
-  (define (loaded-modules-under folder)
-    (filter (lambda (name) (under? folder (library-source name))) (loaded-modules)))
-
-  (define (loaded-libraries-under folder)
-    (filter (lambda (name) (under? folder (library-source name))) (library-list)))
-
-  (define (module-file-of name) (library-source name))
-
-  (define kernel-directories #f)
-
-  (define (kernel-library-directories)
-    (or kernel-directories
-        (begin
-          (set! kernel-directories (library-directories))
-          kernel-directories)))
-
-  ;; The kernel lists every shipped plugin's root so that start can load.
-  ;; Kept ahead, those roots would stop a lib/ module or a line from
-  ;; replacing a shipped plugin, so only the roots of the plugins that load
-  ;; before any line stay ahead.
-  (define (kept-kernel-roots)
-    (let ([replaceable (map own-plugin-root (remp (lambda (id) (memq id loaded-before-lines)) (own-plugin-ids)))])
-      (remp (lambda (root) (member (car root) replaceable)) (kernel-library-directories))))
-
-  ;; Read as data, so what a module imports is known before it loads.
-  (define (module-imports name)
-    (let ([source (library-source name)])
-      (if (and source (file-exists? source))
-          (guard (c [(not (cancelled? c)) '()])
-            (call-with-input-file source
-              (lambda (p)
-                (get-line p)
-                (let loop ([imports '()])
-                  (let ([form (read p)])
-                    (if (and (pair? form) (eq? (car form) 'import))
-                        (loop (append imports (filter values (map import-spec-library (cdr form)))))
-                        imports))))))
-          '())))
-
-  (define (configuration-file) configuration-file*)
-
-  (define tuna-program #f)
-  (define home #f)
-  (define configuration-file* #f)
-  (define lib-root #f)
-  (define own-plugins-root #f)
-  (define plugins-root #f)
-  (define own-libraries-root #f)
-  (define libraries-root #f)
-
-  (define (start-plugins! program home-folder configuration lib own-plugins plugins own-libraries libraries cache install?)
-    (set! installing-own? install?)
-    (set! cache-root cache)
-    (set! tuna-program program)
-    (set! home home-folder)
-    (set! configuration-file* configuration)
-    (set! lib-root lib)
-    (set! own-plugins-root own-plugins)
-    (set! plugins-root plugins)
-    (set! own-libraries-root own-libraries)
-    (set! libraries-root libraries))
-
-  (define (cache-folder part id) (format "~a/~a/~a" cache-root part id))
-
-  (define (own-plugin-folder id) (format "~a/~a" own-plugins-root id))
-  (define (own-plugin-root id) (string-append (own-plugin-folder id) "/src"))
-
-  (define (own-plugin-ids)
-    (if (file-directory? own-plugins-root)
-        (filter (lambda (id) (and (install-id? id) (file-directory? (own-plugin-root id))))
-                (map string->symbol (sort string<? (directory-list own-plugins-root))))
-        '()))
-
-  (define (clause? c)
-    (and (list? c) (fx= (length c) 2) (memq (car c) '(git commit branch dir local)) (string? (cadr c))))
-
-  (define (config-clause? c)
-    (and (pair? c) (eq? (car c) 'config) (list? c)))
-
-  (define (plugin-line? x)
-    (and (list? x) (fx>= (length x) 2) (eq? (car x) 'use-plugin) (install-id? (cadr x))
-         (let loop ([cs (cddr x)])
-           (or (null? cs)
-               (and (null? (cdr cs)) (config-clause? (car cs)))
-               (and (clause? (car cs)) (loop (cdr cs)))))))
-
-  (define (line-id line) (cadr line))
-
-  (define (line-clause line key)
-    (let ([c (assq key (cddr line))])
-      (and c (cadr c))))
-
-  (define (line-source? line)
-    (and (or (line-clause line 'git) (line-clause line 'local)) #t))
-
-  (define (line-with-commit line commit)
-    (let-values ([(config clauses) (partition config-clause? (cddr line))])
-      `(use-plugin ,(line-id line)
-         ,@(remp (lambda (c) (eq? (car c) 'commit)) clauses)
-         ,@(if commit `((commit ,commit)) '())
-         ,@config)))
-
-  (define (local-folder folder) (normal-path (expand-home folder home)))
-
-  (define (module-file root name)
-    (let ([base (format "~a/~a~{/~a~}" root (car name) (cdr name))])
-      (find file-exists? (map (lambda (extension) (string-append base extension)) (source-extensions)))))
-
-  (define (lib-module? name) (and (module-file lib-root name) #t))
-
-  (define (under? folder path)
-    (and path (string-prefix? (string-append folder "/") path)))
-
-  ;; Lines are installed before the code that imports their libraries
-  ;; compiles, so they are read as data first.
-  (define configuration-lines '())
-  (define configuration-library-lines '())
-  (define repl-lines '())
-  (define repl-library-lines '())
-
-  (define (configuration-line id)
-    (find (lambda (line) (eq? (line-id line) id)) configuration-lines))
-
-  (define (repl-line id)
-    (find (lambda (line) (eq? (line-id line) id)) repl-lines))
-
-  (define (configuration-text)
-    (if (file-exists? configuration-file*) (read-text-file configuration-file*) ""))
-
-  ;; A read error ends the configuration where it stands, as when it runs.
-  (define (configuration-forms)
-    (let ([p (open-string-input-port (configuration-text))])
-      (let loop ([forms '()])
-        (let ([form (guard (c [(lexical-violation? c) (eof-object)]) (read p))])
-          (if (eof-object? form)
-              (reverse forms)
-              (loop (cons form forms)))))))
-
-  (define (first-lines forms line? id who)
-    (let loop ([forms forms] [lines '()])
-      (cond
-        [(null? forms) (reverse lines)]
-        [(not (line? (car forms))) (loop (cdr forms) lines)]
-        [(find (lambda (line) (eq? (cadr line) (id (car forms)))) lines)
-         (report-safely
-           (condition (make-error) (make-who-condition who)
-             (make-message-condition (format "a second line for ~a" (id (car forms))))))
-         (loop (cdr forms) lines)]
-        [else (loop (cdr forms) (cons (car forms) lines))])))
-
-  (define (read-configuration-lines!)
-    (let ([forms (configuration-forms)])
-      (set! configuration-lines (first-lines forms plugin-line? line-id 'use-plugin))
-      (set! configuration-library-lines (first-lines forms library-line? library-line-id 'library)))
-    (resolve! configuration-lines))
-
-  (define (replaced-line line id lines)
-    (cons line (remp (lambda (known) (eq? (cadr known) id)) lines)))
-
-  (define (read-repl-line! form)
-    (cond
-      [(plugin-line? form)
-       (set! repl-lines (replaced-line form (line-id form) repl-lines))
-       (resolve! (list form))]
-      [(library-line? form)
-       (set! repl-library-lines (replaced-line form (library-line-id form) repl-library-lines))
-       (resolve! '())]))
-
-  (define (set-configuration-line! id line)
-    (set! configuration-lines
-      (cond
-        [(not line) (remp (lambda (known) (eq? (line-id known) id)) configuration-lines)]
-        [(configuration-line id)
-         (map (lambda (known) (if (eq? (line-id known) id) line known)) configuration-lines)]
-        [else (append configuration-lines (list line))])))
-
-  (define (read-configuration-line! form)
-    (cond
-      [(plugin-line? form)
-       (set-configuration-line! (line-id form) form)
-       (resolve! (list form))]
-      [(library-line? form)
-       (set! repl-library-lines (remp (lambda (known) (eq? (library-line-id known) (library-line-id form))) repl-library-lines))
-       (set! configuration-library-lines
-         (if (find (lambda (known) (eq? (library-line-id known) (library-line-id form))) configuration-library-lines)
-             (map (lambda (known) (if (eq? (library-line-id known) (library-line-id form)) form known))
-                  configuration-library-lines)
-             (append configuration-library-lines (list form))))
-       (resolve! '())]))
-
-  ;; A line that could not be resolved raises where it is evaluated, so
-  ;; the report names the line and its place.
-  (define line-failures (make-hashtable equal-hash equal?))
-
-  ;; Chez's library form names its library with a list, so a symbol there
-  ;; is always a library line.
-  (define (raise-line-failure form)
-    (let ([failure (cond
-                     [(plugin-line? form) (hashtable-ref line-failures (cons 'plugin (line-id form)) #f)]
-                     [(library-line? form) (hashtable-ref line-failures (cons 'library (library-line-id form)) #f)]
-                     [(and (pair? form) (eq? (car form) 'library) (pair? (cdr form)) (symbol? (cadr form)))
-                      (condition (make-syntax-violation form #f) (make-who-condition 'library)
-                        (make-message-condition
-                          "expected an id and clauses (git url) with (commit hex), (local folder), (library-directories root ...) or (build program argument ...)"))]
-                     [else #f])])
-      (when failure (raise failure))))
-
-  (define-record-type install-source
-    (nongenerative)
-    (sealed #t)
-    (fields git dir branch local))
-
-  (define (plugin-folder id) (format "~a/~a" plugins-root id))
-  (define (install-source-file id) (format "~a/~a.installed" plugins-root id))
-
-  (define (read-install-source id)
-    (let ([file (install-source-file id)] [folder (plugin-folder id)])
-      (cond
-        [(file-exists? file)
-         (let* ([data (guard (c [(i/o-error? c) '()]) (call-with-input-file file read))]
-                [clauses (if (list? data) (filter clause? data) '())]
-                [clause (lambda (key) (let ([c (assq key clauses)]) (and c (cadr c))))]
-                [found (make-install-source (clause 'git) (clause 'dir) (clause 'branch) (clause 'local))])
-           (and (or (install-source-local found) (file-directory? folder)) found))]
-        [(file-directory? folder) (make-install-source #f #f #f #f)]
-        [else #f])))
-
-  (define install-sources (make-eq-hashtable))
-
-  (define (installed-source id)
-    (let ([known (hashtable-ref install-sources id 'unread)])
-      (if (eq? known 'unread)
-          (let ([found (read-install-source id)])
-            (hashtable-set! install-sources id found)
-            found)
-          known)))
-
-  (define (install-folder id found)
-    (or (install-source-local found)
-        (let ([dir (install-source-dir found)])
-          (if dir (string-append (plugin-folder id) "/" dir) (plugin-folder id)))))
-
-  (define (install-root id found) (string-append (install-folder id found) "/src"))
-
-  (define (write-install-source! id clauses)
-    (make-folders! plugins-root)
-    (write-file-atomically! (install-source-file id) (format "~s\n" clauses))
-    (hashtable-delete! install-sources id))
-
-  (define (installed-ids)
-    (if (file-directory? plugins-root)
-        (filter installed-source
-          (fold-left
-            (lambda (ids entry)
-              (let ([id (cond
-                          [(string=? (path-extension entry) "installed") (string->symbol (path-root entry))]
-                          [(and (not (string-prefix? "." entry))
-                                (file-directory? (string-append plugins-root "/" entry)))
-                           (string->symbol entry)]
-                          [else #f])])
-                (if (and (install-id? id) (not (memq id ids))) (cons id ids) ids)))
-            '()
-            (directory-list plugins-root)))
-        '()))
-
-  (define (installed-plugins)
-    (let* ([ids (installed-ids)]
-           [named (filter (lambda (id) (memq id ids)) (map line-id configuration-lines))])
-      (append named
-        (sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
-              (remp (lambda (id) (memq id named)) ids)))))
-
-  (define (plugin-commit id)
-    (unless (install-id? id) (assertion-violation 'plugin-commit "not a plugin id" id))
-    (let ([found (installed-source id)])
-      (and found (not (install-source-local found)) (checked-out-commit (plugin-folder id)))))
-
-  (define (git-address url) (expand-home url home))
-
-  (define (installed-from? line id found)
-    (let ([local (line-clause line 'local)])
-      (if local
-          (equal? (install-source-local found) (local-folder local))
-          (and (equal? (install-source-git found) (git-address (line-clause line 'git)))
-               (equal? (install-source-dir found) (line-clause line 'dir))
-               (let ([commit (line-clause line 'commit)])
-                 (if commit
-                     (let ([head (checked-out-commit (plugin-folder id))])
-                       (and head (string-prefix? commit head)))
-                     (equal? (install-source-branch found) (line-clause line 'branch))))))))
-
-  ;; An index's main module is data, never compiled, and a local index may
-  ;; be edited, so its lines are read from its file when it changes.
-  (define index-lines-read (make-eq-hashtable))
-
-  (define (index-lines id)
-    (let* ([found (installed-source id)]
-           [file (and found (module-file (install-root id found) (list id)))])
-      (if file
-          (let ([time (file-modification-time file)] [known (hashtable-ref index-lines-read id #f)])
-            (if (and known (time=? (car known) time))
-                (cdr known)
-                (let ([lines (read-index-lines file)])
-                  (hashtable-set! index-lines-read id (cons time lines))
-                  lines)))
-          '())))
-
-  (define (index-form? form)
-    (and (pair? form) (eq? (car form) 'plugin) (plugin-line? (cons 'use-plugin (cdr form)))))
-
-  (define (read-index-lines file)
-    (guard (c [(i/o-error? c) '()])
-      (call-with-input-file file
-        (lambda (p)
-          (let ([language (get-line p)])
-            (if (and (string? language) (string-prefix? "#!tuna" language))
-                (let loop ([lines '()] [imports? #t])
-                  (let ([form (read p)])
-                    (cond
-                      [(eof-object? form) (reverse lines)]
-                      [(and imports? (pair? form) (eq? (car form) 'import)) (loop lines #t)]
-                      [(index-form? form) (loop (cons (cons 'use-plugin (cdr form)) lines) #f)]
-                      [else '()])))
-                '()))))))
-
-  (define (index-module? name)
-    (and (null? (cdr name))
-         (not (lib-module? name))
-         (pair? (index-lines (car name)))))
-
-  (define (index-line id)
-    (let loop ([ids (installed-plugins)])
-      (and (pair? ids)
-           (or (and (not (eq? (car ids) id))
-                    (find (lambda (line) (eq? (line-id line) id)) (index-lines (car ids))))
-               (loop (cdr ids))))))
-
-  (define (resolve-line line)
-    (if (line-source? line)
-        line
-        (let ([from (index-line (line-id line))])
-          (and from
-               (let* ([own (cddr line)]
-                      [pin? (lambda (c) (memq (car c) '(commit branch)))]
-                      [given (if (exists pin? own) (remp pin? (cddr from)) (cddr from))])
-                 `(use-plugin ,(line-id line) ,@own ,@given))))))
-
-  (define (module-plugin-source name)
-    (let ([source (found-library-source name)])
-      (cond
-        [(lib-module? name) 'user]
-        [(find (lambda (id)
-                 (let ([root (install-root id (installed-source id))])
-                   (if source (under? root source) (module-file root name))))
-               (installed-ids))
-         => (lambda (id)
-              (let ([found (installed-source id)])
-                (or (install-source-git found) (install-source-local found) (plugin-folder id))))]
-        [else 'tuna])))
-
-  (define (own-plugin-file? id path) (under? (own-plugin-root id) path))
-
-  (define (plugin-modules id)
-    (let ([found (installed-source id)])
-      (filter (lambda (name)
-                (and (not (lib-module? name))
-                     (let ([source (found-library-source name)])
-                       (if found
-                           (under? (install-root id found) source)
-                           (own-plugin-file? id source)))))
-              (loaded-modules))))
-
-  (define (build-log id) (format "~a/builds/~a.log" cache-root id))
-
-  ;; One install or update may build twice, when an update goes back, so
-  ;; the log is started once for it and each build adds to it.
-  (define (start-build-log! log)
-    (delete-file log #f))
-
-  (define (build-plugin! who id url folder root)
-    (build! who id url folder root #f tuna-program (build-log id)))
-
-  (define (temporary-folder id) (format "~a/.~a.new" plugins-root id))
-
-  (define (git-clauses url dir branch)
-    `((git ,url) ,@(if dir `((dir ,dir)) '()) ,@(if branch `((branch ,branch)) '())))
-
-  (define (line-git-clauses line)
-    (git-clauses (git-address (line-clause line 'git)) (line-clause line 'dir) (line-clause line 'branch)))
-
-  (define (source-clauses found)
-    (git-clauses (install-source-git found) (install-source-dir found) (install-source-branch found)))
-
-  ;; A build may write the plugin's main module, so installs and updates
-  ;; check for it after the build.
-  (define (check-main-module who id root)
-    (unless (module-file root (list id))
-      (errorf who "plugin ~a holds no module (~a)" id id)))
-
-  ;; Chez's lookup takes the first root that holds a name, so a second
-  ;; provider would be passed over without a word. Names Tuna keeps for
-  ;; itself never reach an installed root. An installed plugin replaces
-  ;; Tuna's own plugin of its id.
-  (define (check-library-names! who owner roots)
-    (let ([files (apply append (map library-files roots))])
-      (for-each
-        (lambda (file)
-          (when (reserved-library-name? (car file))
-            (errorf who "~a holds the library ~s, a name Tuna keeps for itself" (describe-requester owner) (car file))))
-        files)
-      (for-each
-        (lambda (provider)
-          (unless (equal? (car provider) owner)
-            (for-each
-              (lambda (theirs)
-                (when (and (assoc (car theirs) files)
-                           (not (and (eq? (car owner) 'plugin) (equal? (car provider) (cons 'tuna (cdr owner))))))
-                  (errorf who "~a and ~a both hold the library ~s"
-                    (describe-requester owner) (describe-requester (car provider)) (car theirs))))
-              (library-files (cdr provider)))))
-        (providers))
-      files))
-
-  (define (providers)
-    (append
-      (map (lambda (id) (cons (cons 'plugin id) (install-root id (installed-source id)))) (installed-ids))
-      (apply append
-        (map (lambda (id)
-               (map (lambda (root) (cons (cons 'library id) (car root)))
-                    (location-roots (hashtable-ref library-locations id #f))))
-             (located-libraries)))
-      (map (lambda (id) (cons (cons 'tuna id) (own-plugin-root id))) (own-plugin-ids))))
-
-  ;; The build runs in the plugin's own folder, since what it makes may
-  ;; record its path, so the old folder is moved aside, not deleted, and
-  ;; kept until the build succeeds.
-  (define (replace-folder! who line temporary run-build)
-    (let* ([id (line-id line)] [dir (line-clause line 'dir)]
-           [folder (plugin-folder id)] [root (if dir (string-append folder "/" dir) folder)]
-           [old (format "~a/.~a.old" plugins-root id)])
-      (delete-tree old)
-      (when (file-exists? folder #f) (rename-file folder old))
-      (rename-file temporary folder)
-      (start-build-log! (build-log id))
-      (guard (c [#t (delete-tree folder)
-                    (when (file-exists? old #f) (rename-file old folder))
-                    (raise c)])
-        (run-build
-          (lambda ()
-            (build-plugin! who id (git-address (line-clause line 'git)) folder root)))
-        (check-main-module who id (string-append root "/src"))
-        (check-library-names! who (cons 'plugin id) (list (string-append root "/src"))))
-      (delete-tree old)))
-
-  (define (finish-install! who line temporary run-build)
-    (let ([id (line-id line)])
-      (replace-folder! who line temporary run-build)
-      (write-install-source! id (line-git-clauses line))
-      (hashtable-delete! index-lines-read id)))
-
-  (define (install-local! who id folder)
-    (check-main-module who id (string-append folder "/src"))
-    (check-library-names! who (cons 'plugin id) (list (string-append folder "/src")))
-    (delete-tree (plugin-folder id))
-    (write-install-source! id `((local ,folder)))
-    (hashtable-delete! index-lines-read id))
-
-  (define (install-paused! who line)
-    (let ([id (line-id line)] [local (line-clause line 'local)])
-      (check-not-fetching who (plugin-folder id) "plugin")
-      (if local
-          (begin (install-local! who id (local-folder local)) #f)
-          (let ([url (git-address (line-clause line 'git))] [temporary (temporary-folder id)])
-            (make-folders! plugins-root)
-            (call-paused who (plugin-folder id) "plugin"
-              (lambda () (clone! who url (line-clause line 'commit) (line-clause line 'branch) temporary)))
-            (finish-install! who line temporary (lambda (build) (call-paused who (plugin-folder id) "plugin" build)))
-            (checked-out-commit (plugin-folder id))))))
-
-  (define loaded-before-lines '(start plugins))
-
-  (define (check-not-start-plugin who id)
-    (when (memq id loaded-before-lines)
-      (errorf who "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id)))
-
-  ;; A plugin whose modules are loaded keeps its files until it is updated
-  ;; or Tuna starts again, so that resolving never changes code that runs.
-  ;; plugins/ is Tuna's to manage, but a copy may have been put there by
-  ;; hand, so a replacement or a removal is reported.
-  (define (resolve-plugin-line! line)
-    (check-not-start-plugin 'use-plugin (line-id line))
-    (let* ([id (line-id line)] [found (installed-source id)] [resolved (resolve-line line)])
-      (cond
-        [resolved
-         (cond
-           [(not found) (install-paused! 'use-plugin resolved)]
-           [(or (installed-from? resolved id found) (pair? (plugin-modules id))) (void)]
-           [else
-            (let ([replaced? (file-exists? (plugin-folder id) #f)])
-              (install-paused! 'use-plugin resolved)
-              (when replaced?
-                (report-warning 'use-plugin
-                  (format "replaced ~a, installed from another source or commit than its line's" (plugin-folder id)))))])]
-        [(module-file (own-plugin-root id) (list id))
-         (when (and found (null? (plugin-modules id)))
-           (when (file-exists? (plugin-folder id) #f)
-             (report-warning 'use-plugin
-               (format "removed ~a: its line finds the plugin among Tuna's own plugins" (plugin-folder id))))
-           (uninstall! id))]
-        [found (void)]
-        [else
-         (errorf 'use-plugin "the line for ~a has no source: give it a git or local clause, or use an index that names it"
-           id)])))
-
-  (define-record-type location
-    (nongenerative)
-    (sealed #t)
-    (fields folder line roots))
-
-  (define library-locations (make-eq-hashtable))
-
-  (define (located-libraries)
-    (sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
-          (vector->list (hashtable-keys library-locations))))
-
-  ;; Tuna's own plugins' libraries are installed beside the program, so
-  ;; each install keeps the commits its plugins name; the rest are the
-  ;; user's.
-  (define (library-folder root id) (format "~a/~a" root id))
-  (define (library-source-file folder) (string-append folder ".installed"))
-  (define (compare-folder id) (format "~a/.~a.compare" libraries-root id))
-  (define (library-build-log id) (format "~a/builds/libraries/~a.log" cache-root id))
-
-  (define (make-library-location id folder line)
-    (make-location folder line
-      (let ([roots (library-line-roots line)])
-        (if roots
-            (map (lambda (root) (cons (string-append folder "/" (car root)) (string-append folder "/" (cdr root))))
-                 roots)
-            (list (cons folder folder))))))
-
-  (define (location-pairs location id)
-    (if (library-line-roots (location-line location))
-        (location-roots location)
-        (list (cons (location-folder location) (cache-folder "libraries" id)))))
-
-  (define (installed-library-line folder)
-    (let ([file (library-source-file folder)])
-      (and (file-exists? file) (file-directory? folder)
-           (let ([line (guard (c [(not (cancelled? c)) #f]) (call-with-input-file file read))])
-             (and (library-line? line) line)))))
-
-  (define (installed-library-from? folder line)
-    (let ([installed (installed-library-line folder)] [head (checked-out-commit folder)])
-      (and installed head
-           (library-lines-equal? installed line)
-           (commits-equal? head (library-line-clause line 'commit)))))
-
-  (define (library-line-with-git line)
-    `(library ,(library-line-id line)
-       ,@(map (lambda (c) (if (eq? (car c) 'git) `(git ,(git-address (cadr c))) c)) (cddr line))))
-
-  ;; A library line names plain Chez libraries; the plugin manager finds a
-  ;; module's plugin, and the source saved values are filed by, only
-  ;; through a use-plugin line.
-  (define (check-library-folder! who id line folder)
-    (let ([files (check-library-names! who (cons 'library id)
-                   (map car (location-roots (make-library-location id folder line))))])
-      (let ([module (find (lambda (file) (tuna-file? (cdr file))) files)])
-        (when module
-          (errorf who "library ~a holds the Tuna module ~s; install it with a use-plugin line" id (car module))))))
-
-  (define (install-library! who root id line)
-    (let* ([url (library-line-clause line 'git)]
-           [folder (library-folder root id)]
-           [temporary (format "~a/.~a.new" root id)]
-           [old (format "~a/.~a.old" root id)]
-           [log (library-build-log id)])
-      (check-not-fetching who folder "library")
-      (make-folders! root)
-      (let ([commit (library-line-clause line 'commit)]
-            [compare (and (string=? root libraries-root) (not (fetching? (compare-folder id))) (compare-folder id))])
-        (call-paused who folder "library"
-          (lambda ()
-            (if (and compare (file-directory? compare) (commit-present? compare commit))
-                (begin
-                  (delete-tree temporary)
-                  (rename-file compare temporary)
-                  (guard (c [#t (delete-tree temporary) (raise c)])
-                    (check-out! who url temporary commit #f)))
-                (clone! who url commit #f temporary)))))
-      (delete-tree old)
-      (when (file-exists? folder #f) (rename-file folder old))
-      (rename-file temporary folder)
-      (delete-file (library-source-file folder) #f)
-      (start-build-log! log)
-      (guard (c [#t (delete-tree folder)
-                    (when (file-exists? old #f) (rename-file old folder))
-                    (raise c)])
-        (call-paused who folder "library"
-          (lambda ()
-            (build! who (format "library ~a" id) url folder folder (library-line-build line) tuna-program log)))
-        (check-library-folder! who id line folder))
-      (delete-tree old)
-      (make-folders! root)
-      (write-file-atomically! (library-source-file folder) (format "~s\n" line))))
-
-  ;; Commits never change, so an answer holds for the process; asking git
-  ;; again would cost every resolution, start-up included.
-  (define descendants (make-hashtable equal-hash equal?))
-
-  (define (descendant who id)
-    (lambda (url commits)
-      (and url
-           (let* ([url (git-address url)] [key (cons url (sort string<? commits))])
-             (if (hashtable-contains? descendants key)
-                 (hashtable-ref descendants key #f)
-                 (let ([found (find-descendant who id url commits)])
-                   (hashtable-set! descendants key found)
-                   found))))))
-
-  ;; The installed clone holds every commit an installed choice descends
-  ;; from, so comparing again at the next start needs no network. The
-  ;; install's clone is only read, since other Tunas run from it.
-  (define (holds-commits? folder commits)
-    (and (file-directory? folder) (for-all (lambda (commit) (commit-present? folder commit)) commits)))
-
-  (define (descendant-in folder commits)
-    (find (lambda (commit)
-            (for-all (lambda (other) (or (commits-equal? other commit) (ancestor? folder other commit)))
-                     commits))
-          commits))
-
-  (define (find-descendant who id url commits)
-    (define (installed-from root)
-      (let* ([folder (library-folder root id)] [installed (installed-library-line folder)])
-        (and installed (equal? (library-line-clause installed 'git) url) folder)))
-    (let ([own (installed-from own-libraries-root)])
-      (if (and own (call-paused who own "library" (lambda () (holds-commits? own commits))))
-          (call-paused who own "library" (lambda () (descendant-in own commits)))
-          (let ([folder (or (installed-from libraries-root) (compare-folder id))])
-            (call-paused who folder "library"
-              (lambda ()
-                (unless (holds-commits? folder commits)
-                  (make-folders! libraries-root)
-                  (if (file-directory? (string-append folder "/.git"))
-                      (git who url "-C" folder "fetch" "--quiet" "origin")
-                      (begin
-                        (delete-tree folder)
-                        (git who url "clone" "--quiet" "--no-checkout" url folder)))
-                  (for-each (lambda (commit)
-                              (unless (commit-present? folder commit)
-                                (errorf who "commit ~a not found in ~a" commit url)))
-                            commits))
-                (descendant-in folder commits)))))))
-
-  ;; Only tuna --install installs a library for Tuna's own plugins or
-  ;; their tests: several Tunas run from one install at once, and each
-  ;; would write the same folder.
-  (define installing-own? #f)
-
-  (define (own-requester? requester)
-    (or (and (pair? requester) (memq (car requester) '(tuna test-files)) #t)
-        (and (pair? requester) (eq? (car requester) 'library)
-             (let ([location (hashtable-ref library-locations (cdr requester) #f)])
-               (and location (under? own-libraries-root (location-folder location)))))))
-
-  (define (own-line? line requests)
-    (exists (lambda (r) (and (own-requester? (cdr r)) (library-lines-equal? (car r) line))) requests))
-
-  (define (place-library! id line requests)
-    (let ([own-folder (library-folder own-libraries-root id)])
-      (cond
-        [(and (own-line? line requests) (installed-library-from? own-folder line))
-         (make-library-location id own-folder line)]
-        [(and (own-line? line requests) installing-own?)
-         (guard (c [(not (cancelled? c)) (hashtable-set! unavailable-libraries id c) #f])
-           (install-library! 'library own-libraries-root id line)
-           (make-library-location id own-folder line))]
-        [(library-line-clause line 'local)
-         => (lambda (folder)
-              (let ([folder (local-folder folder)])
-                (check-library-folder! 'library id line folder)
-                (make-library-location id folder line)))]
-        [(for-all (lambda (r) (own-requester? (cdr r))) requests)
-         (hashtable-set! unavailable-libraries id
-           (condition (make-error) (make-who-condition 'library)
-             (make-message-condition (format "Tuna's install does not hold library ~a" id))))
-         #f]
-        [else
-         (let ([line (library-line-with-git line)] [folder (library-folder libraries-root id)])
-           (unless (installed-library-from? folder line)
-             (install-library! 'library libraries-root id line))
-           (make-library-location id folder line))])))
 
   ;; Every resolution meets the same failures again, so each is reported
   ;; once per process.
@@ -745,13 +36,653 @@
     (let ([text (condition-text c)])
       (unless (hashtable-contains? reported-texts text)
         (hashtable-set! reported-texts text #t)
-        (report-safely c))))
+        (report c))))
+
+  (define (failure-text c)
+    (if (condition? c)
+        (condition-text (apply condition (remp who-condition? (simple-conditions c))))
+        (condition-text c)))
+
+  (define (wrapped-failure who text c)
+    (condition (make-error) (make-who-condition who)
+      (make-message-condition (format "~a: ~a" text (failure-text c)))))
+
+  (define (symbol<? a b) (string<? (symbol->string a) (symbol->string b)))
+
+  ;;; Where things are
+
+  (define program #f)
+  (define home #f)
+  (define configuration-file* #f)
+  (define lib-root #f)
+  (define store-root #f)
+  (define cache-root #f)
+  (define compiled-root #f)
+  (define test-run? #f)
+  (define kernel-directories '())
+
+  (define (configuration-file) configuration-file*)
+
+  ;; A key made from a path, so a name that must hold for every run with
+  ;; one configuration, as its compiled folder's, is made from the path.
+  (define (path-key path)
+    (let ([hash (fold-left (lambda (hash byte) (bitwise-and (* (bitwise-xor hash byte) #x100000001b3) #xffffffffffffffff))
+                           #xcbf29ce484222325 (bytevector->u8-list (string->utf8 path)))])
+      (let ([digits (string-downcase (number->string hash 16))])
+        (string-append (make-string (fx- 16 (string-length digits)) #\0) digits))))
+
+  (define (version-part s)
+    (list->string (map (lambda (c) (if (memv c '(#\/ #\space)) #\- c)) (string->list s))))
+
+  ;; tuna --version prints what git describe gave at the build: a commit,
+  ;; or a tag with the commit after -g, and -dirty when the tree had
+  ;; changes.
+  (define program-commit
+    (let* ([v tuna-version]
+           [v (if (and (fx> (string-length v) 6) (string=? (substring v (fx- (string-length v) 6) (string-length v)) "-dirty"))
+                  (substring v 0 (fx- (string-length v) 6))
+                  v)]
+           [hex? (lambda (s) (and (fx>= (string-length s) 7)
+                                  (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list s))))])
+      (cond
+        [(hex? v) v]
+        [(let loop ([i (fx- (string-length v) 2)])
+           (cond
+             [(fx< i 0) #f]
+             [(and (char=? (string-ref v i) #\-) (char=? (string-ref v (fx+ i 1)) #\g)
+                   (hex? (substring v (fx+ i 2) (string-length v))))
+              (substring v (fx+ i 2) (string-length v))]
+             [else (loop (fx- i 1))]))]
+        [else #f])))
+
+  ;; The paths the program is built from; a plugin of the program's
+  ;; repository at a commit where they differ may need a newer Tuna.
+  (define program-paths '("src" "lib" "plugins/start" "plugins/plugins" "plugins/test-runner"))
+
+  (define (start-plugins! program* home* configuration data cache store compiled test?)
+    (set! program program*)
+    (set! home home*)
+    (set! configuration-file* configuration)
+    (set! lib-root (string-append (path-parent configuration) "/lib"))
+    ;; A folder of its own, since plugins keep their data beside it and
+    ;; pruning deletes what it does not know.
+    (set! store-root (or store (string-append data "/store")))
+    (set! cache-root cache)
+    (set! compiled-root (or compiled (compiled-folder-of configuration)))
+    (set! test-run? test?)
+    (set! kernel-directories (library-directories))
+    (install-atomic-objects!))
+
+  ;; Chez creates an object under its final name before it compiles into
+  ;; it, and several Tunas may share a compiled folder, so one could load
+  ;; another's object half written.
+  (define (install-atomic-objects!)
+    (let ([compile (compile-library-handler)])
+      (compile-library-handler
+        (lambda (source object)
+          (let ([temporary (format "~a.~a.new" object (gensym->unique-string (gensym)))])
+            (make-folders! (path-parent object))
+            ;; Only a serious condition ends the compile; a warning goes on
+            ;; to whoever reports it, and the compile with it.
+            (guard (c [(serious-condition? c) (delete-file temporary #f) (raise c)])
+              (compile source temporary))
+            (rename-file temporary object))))))
+
+  (define (store-folder) store-root)
+
+  (define (compiled-folder-of configuration)
+    (format "~a/compiled/~a/~a" cache-root (version-part tuna-version) (path-key configuration)))
+
+  (define (record-compiled-configuration!)
+    (let ([file (string-append compiled-root "/configuration")])
+      (unless (file-exists? file)
+        (make-folders! compiled-root)
+        (write-file-atomically! file (format "~s\n" configuration-file*)))))
+
+  ;; start and plugins load before any line is read, and test-runner may
+  ;; load before one too, so the program carries them; the kernel lists
+  ;; each shipped plugin's root.
+  (define fixed-ids '(start plugins))
+
+  (define (kernel-root-id root)
+    (let ([source (car root)])
+      (and (string=? (path-last source) "src")
+           (string->symbol (path-last (path-parent source))))))
+
+  (define (shipped-folder id)
+    (let ([root (find (lambda (root) (eq? (kernel-root-id root) id)) kernel-directories)])
+      (and root (path-parent (car root)))))
+
+  ;;; Lines
+
+  (define (local-folder folder) (normal-path (expand-home folder home)))
+
+  (define (git-address url) (expand-home url home))
+
+  (define (module-file root name)
+    (let ([base (format "~a/~a~{/~a~}" root (car name) (cdr name))])
+      (find file-exists? (map (lambda (extension) (string-append base extension)) (source-extensions)))))
+
+  (define (module-name? x) (and (list? x) (pair? x) (for-all symbol? x)))
+
+  (define (configuration-text)
+    (if (file-exists? configuration-file*) (read-text-file configuration-file*) ""))
+
+  ;; A read error ends the configuration where it stands, as when it runs.
+  (define (text-forms text)
+    (let ([p (open-string-input-port text)])
+      (let loop ([forms '()])
+        (let ([form (guard (c [(lexical-violation? c) (eof-object)]) (read p))])
+          (if (eof-object? form)
+              (reverse forms)
+              (loop (cons form forms)))))))
+
+  (define (first-lines forms line? id who)
+    (let loop ([forms forms] [lines '()])
+      (cond
+        [(null? forms) (reverse lines)]
+        [(not (line? (car forms))) (loop (cdr forms) lines)]
+        [(find (lambda (line) (eq? (id line) (id (car forms)))) lines)
+         (report
+           (condition (make-error) (make-who-condition who)
+             (make-message-condition (format "a second line for ~a" (id (car forms))))))
+         (loop (cdr forms) lines)]
+        [else (loop (cdr forms) (cons (car forms) lines))])))
+
+  ;; Lines are read as data before anything runs, so every name the
+  ;; configuration reaches is installed, and every library chosen, before
+  ;; its first form.
+  (define configuration-forms '())
+  (define configuration-sources '())
+  (define configuration-lines '())
+  (define configuration-library-lines '())
+  (define repl-sources '())
+  (define repl-lines '())
+  (define repl-library-lines '())
+
+  (define (configuration-line id)
+    (find (lambda (line) (eq? (line-name line) id)) configuration-lines))
+
+  (define (plugin-line id)
+    (or (find (lambda (line) (eq? (line-name line) id)) repl-lines)
+        (configuration-line id)))
+
+  ;; A source typed at the REPL counts until Tuna exits, after the
+  ;; configuration's.
+  (define (all-sources)
+    (append (remp (lambda (s) (find (lambda (r) (eq? (line-name r) (line-name s))) repl-sources)) configuration-sources)
+            repl-sources))
+
+  (define (find-source name) (find (lambda (s) (eq? (line-name s) name)) (all-sources)))
+
+  (define (replaced-line line lines)
+    (append (remp (lambda (known) (eq? (cadr known) (cadr line))) lines) (list line)))
+
+  (define (read-repl-form! form)
+    (cond
+      [(source-line? form) (set! repl-sources (replaced-line form repl-sources)) (forget-origins!) #t]
+      [(plugin-line? form) (set! repl-lines (replaced-line form repl-lines)) (forget-origin! (line-name form)) #t]
+      [(library-line? form)
+       (set! repl-library-lines (replaced-line form repl-library-lines))
+       (call-resolving 'library (lambda () (resolve-libraries!) (set-roots!)))
+       #t]
+      [else #f]))
+
+  ;; A line that could not be resolved raises where it is evaluated, so
+  ;; the report names the line and its place.
+  (define line-failures (make-hashtable equal-hash equal?))
+
+  ;; Chez's library form names its library with a list, so a symbol there
+  ;; is always a library line.
+  (define (raise-line-failure form)
+    (let ([failure (cond
+                     [(plugin-line? form) (reach-failure (list (line-name form)))]
+                     [(library-line? form) (hashtable-ref line-failures (cons 'library (library-line-id form)) #f)]
+                     [(and (pair? form) (eq? (car form) 'library) (pair? (cdr form)) (symbol? (cadr form)))
+                      (condition (make-syntax-violation form #f) (make-who-condition 'library)
+                        (make-message-condition
+                          "expected an id and clauses (git url) with (commit hex), (local folder), (library-directories root ...) or (build program argument ...)"))]
+                     [(and (source-shaped? form) (not (source-line? form)))
+                      (condition (make-syntax-violation form #f) (make-who-condition 'source)
+                        (make-message-condition
+                          "expected a name and (git url) with (branch name), (commit hex) and (pin), or (local folder)"))]
+                     [else #f])])
+      (when failure (raise failure))))
+
+  ;; Chez binds no source, so only a form shaped like a source line is
+  ;; taken for one.
+  (define (source-shaped? form)
+    (and (pair? form) (eq? (car form) 'source) (list? form) (fx>= (length form) 3) (symbol? (cadr form))
+         (pair? (caddr form)) (memq (car (caddr form)) '(git local))))
+
+  ;;; Sources and origins
+
+  ;; One operation, such as a start or an update, fetches each repository
+  ;; at most once.
+  (define fetched (make-hashtable string-hash string=?))
+
+  (define (begin-operation!) (hashtable-clear! fetched))
+
+  (define (repository-revision! who url commit branch)
+    (call-off-main
+      (lambda ()
+        (let* ([present? (repository-present? store-root url)]
+               [known (and present? commit (repository-commit store-root url commit))])
+          (or known
+              (let ([fetch? (and present? (not (hashtable-contains? fetched url)))])
+                (update-repository! who store-root url fetch? void)
+                (hashtable-set! fetched url #t)
+                (or (if commit (repository-commit store-root url commit) (branch-commit store-root url branch))
+                    (if commit
+                        (errorf who "commit ~a not found in ~a" commit url)
+                        (errorf who "~a has no branch ~a" url (or branch "by default"))))))))))
+
+  ;; A line's own commit names the source that holds it: a source whose
+  ;; clone lacks the commit does not hold the plugin, so the next is tried.
+  (define (commit-on-disk url commit)
+    (call-off-main (lambda () (and (repository-present? store-root url) (repository-commit store-root url commit)))))
+
+  (define (commit-after-fetch url commit)
+    (call-off-main
+      (lambda ()
+        (unless (hashtable-contains? fetched url)
+          (update-repository! 'use-plugin store-root url (repository-present? store-root url) void)
+          (hashtable-set! fetched url #t))
+        (repository-commit store-root url commit))))
+
+  (define (commit-named url commit) (repository-revision! 'use-plugin url commit #f))
+
+  (define source-commits (make-eq-hashtable))
+
+  (define (source-commit! s)
+    (let ([known (hashtable-ref source-commits (line-name s) #f)])
+      (cond
+        [(not known)
+         (let ([found (guard (c [#t (cons 'failed (wrapped-failure 'source (format "source ~a" (line-name s)) c))])
+                        (repository-revision! 'source (git-address (line-clause s 'git)) (line-clause s 'commit)
+                          (line-clause s 'branch)))])
+           (hashtable-set! source-commits (line-name s) found)
+           (source-commit! s))]
+        [(pair? known) (raise (cdr known))]
+        [else known])))
+
+  (define listings (make-hashtable equal-hash equal?))
+
+  (define (source-listing url commit)
+    (let ([key (cons url commit)])
+      (or (hashtable-ref listings key #f)
+          (let ([found (call-off-main (lambda () (repository-listing 'source store-root url commit (source-extensions))))])
+            (hashtable-set! listings key found)
+            found))))
+
+  (define-record-type origin
+    (nongenerative)
+    (sealed #t)
+    (fields name kind address dir commit tree source folder))
+
+  (define (origin-root o) (string-append (origin-folder o) "/src"))
+  (define (origin-tests-root o) (string-append (origin-folder o) "/tests/lib"))
+
+  (define (origin-compiled o)
+    (case (origin-kind o)
+      [(git) (format "~a/plugins/~a/~a" compiled-root (origin-name o) (origin-tree o))]
+      [else (format "~a/local/~a-~a" compiled-root (origin-name o) (path-key (origin-folder o)))]))
+
+  (define (store-plugin-folder name tree) (format "~a/plugins/~a/~a" store-root name tree))
+
+  (define (holds-locally? folder name) (and (module-file (string-append folder "/src") (list name)) #t))
+
+  ;; Whether a source holds a plugin is read at the commit the plugin
+  ;; would run at, its line's own, else the source's, so a line can take a
+  ;; plugin a later commit adds.
+  (define (source-origin name s line find-commit)
+    (let ([local (line-clause s 'local)])
+      (if local
+          (let ([folder (format "~a/plugins/~a" (local-folder local) name)])
+            (and (holds-locally? folder name)
+                 (make-origin name 'local (local-folder local) (format "plugins/~a" name) #f #f (line-name s) folder)))
+          (let* ([url (git-address (line-clause s 'git))]
+                 [commit (let ([own (and line (line-clause line 'commit))])
+                           (if own (find-commit url own) (source-commit! s)))]
+                 [tree (and commit (let ([entry (assq name (source-listing url commit))]) (and entry (cdr entry))))])
+            (and tree
+                 (make-origin name 'git url (format "plugins/~a" name) commit tree (line-name s)
+                   (store-plugin-folder name tree)))))))
+
+  (define (line-origin line)
+    (let ([name (line-name line)] [dir (line-clause line 'dir)])
+      (cond
+        [(line-clause line 'local)
+         => (lambda (local)
+              (let ([folder (if dir (string-append (local-folder local) "/" dir) (local-folder local))])
+                (make-origin name 'local (local-folder local) dir #f #f #f folder)))]
+        [else
+         (let* ([url (git-address (line-clause line 'git))]
+                [commit (repository-revision! 'use-plugin url (line-clause line 'commit) (line-clause line 'branch))]
+                [tree (or (call-off-main (lambda () (repository-tree store-root url commit dir)))
+                          (errorf 'use-plugin "~a has no folder ~a at ~a" url dir commit))])
+           (make-origin name 'git url dir commit tree #f (store-plugin-folder name tree)))])))
+
+  (define (find-origin name)
+    (let ([line (plugin-line name)])
+      (cond
+        [(memq name fixed-ids)
+         (and line (errorf 'use-plugin "~a loads before any line is read, so only tuna --start=FOLDER replaces it" name))]
+        [(and line (or (line-clause line 'git) (line-clause line 'local))) (line-origin line)]
+        [(and line (line-clause line 'source))
+         => (lambda (s)
+              (let ([source (or (find-source s) (errorf 'use-plugin "no source is named ~a" s))])
+                (or (source-origin name source line commit-named)
+                    (errorf 'use-plugin "source ~a holds no plugin ~a" s name))))]
+        [(exists (lambda (s) (source-origin name s line commit-on-disk)) (all-sources))]
+        [(and line (line-clause line 'commit) (exists (lambda (s) (source-origin name s line commit-after-fetch)) (all-sources)))]
+        [(shipped-folder name)
+         => (lambda (folder) (make-origin name 'shipped #f #f #f #f #f folder))]
+        [line (errorf 'use-plugin "no source holds ~a" name)]
+        [else #f])))
+
+  ;;; Installing what the walk reaches
+
+  (define (build-log-folder) (string-append cache-root "/builds"))
+
+  ;; A build may write the plugin's main module, so it is looked for after
+  ;; the build.
+  (define (check-main-module who name root)
+    (unless (module-file root (list name))
+      (errorf who "plugin ~a holds no module (~a)" name name)))
+
+  ;; The kernel's lookup tries, in order, every root holding a name's
+  ;; first part, so a plugin holding a module another plugin is named for
+  ;; would replace that plugin's module unseen.
+  (define (check-own-names! who name folder)
+    (define extensions (sort (lambda (a b) (fx> (string-length a) (string-length b))) (source-extensions)))
+    (define (check root owner)
+      (when (file-directory? root)
+        (for-each
+          (lambda (entry)
+            (let ([path (string-append root "/" entry)] [part (or (strip-extension entry extensions) entry)])
+              (unless (or (string-prefix? "." entry) (string=? part owner)
+                          (not (if (file-directory? path) (pair? (library-files path)) (library-file? path))))
+                (let ([plugin (test-base (string->symbol part))])
+                  (errorf who "plugin ~a holds the module ~s, which only ~a may hold" name
+                    (list (string->symbol part))
+                    (if plugin (format "the tests of plugin ~a" plugin) (format "plugin ~a" part)))))))
+          (directory-list root))))
+    (check (string-append folder "/src") (symbol->string name))
+    (check (string-append folder "/tests/lib") (format "~a-test" name)))
+
+  ;; Each folder's shared lock is held while this Tuna runs, so no other
+  ;; Tuna prunes the folder under it.
+  (define held (make-hashtable string-hash string=?))
+
+  (define (install-origin! who o)
+    (case (origin-kind o)
+      [(git)
+       (unless (hashtable-contains? held (origin-folder o))
+        (let ([fd (call-off-main
+                   (lambda ()
+                     (use-entry! who (origin-folder o)
+                       (lambda (folder)
+                         (update-repository! who store-root (origin-address o) #f
+                           (lambda ()
+                             (fill-plugin-folder! who store-root (origin-address o) (origin-commit o) (origin-dir o) folder)))
+                         (run-build! who (format "plugin ~a" (origin-name o)) folder #f program
+                           (format "~a/~a.log" (build-log-folder) (origin-name o)))
+                         (check-main-module who (origin-name o) (string-append folder "/src"))))))])
+          (guard (c [#t (unlock-file! fd) (raise c)])
+            (check-own-names! who (origin-name o) (origin-folder o)))
+          (hashtable-set! held (origin-folder o) fd)))]
+      [(local)
+       (check-main-module who (origin-name o) (origin-root o))
+       (check-own-names! who (origin-name o) (origin-folder o))]
+      [else (void)]))
+
+  ;; A local folder is its author's working tree, so it is built only by
+  ;; tuna --install and test runs, never at start.
+  (define (build-local! o)
+    (when (eq? (origin-kind o) 'local)
+      (call-off-main
+        (lambda ()
+          (run-build! 'install (format "plugin ~a" (origin-name o)) (origin-folder o) #f program
+            (format "~a/~a.log" (build-log-folder) (origin-name o)))))))
+
+  (define origins (make-eq-hashtable))
+  (define reached-order '())
+  (define reasons (make-eq-hashtable))
+  (define visited (make-hashtable equal-hash equal?))
+
+  ;; A loaded plugin keeps its code until Tuna starts again, so the origin
+  ;; it loaded from stays.
+  (define (loaded-origin? o)
+    (and (origin? o)
+         (exists (lambda (name) (and (eq? (car name) (origin-name o)) (under? (origin-folder o) (module-file-of name))))
+                 (loaded-modules))))
+
+  (define (forget-origin! name)
+    (let ([o (hashtable-ref origins name #f)])
+      (unless (loaded-origin? o)
+        (hashtable-delete! origins name)
+        (let-values ([(names imports) (hashtable-entries visited)])
+          (vector-for-each (lambda (n) (when (eq? (car n) name) (hashtable-delete! visited n))) names)))))
+
+  (define (forget-origins!)
+    (hashtable-clear! source-commits)
+    (hashtable-clear! visited)
+    (for-each forget-origin! (vector->list (hashtable-keys origins)))
+    (set! reached-order (filter (lambda (name) (hashtable-contains? origins name)) reached-order)))
+
+  (define (under? folder path)
+    (and path (string-prefix? (string-append folder "/") path)))
+
+  (define (plugin-origin! name why)
+    (let ([known (hashtable-ref origins name #f)])
+      (cond
+        [(origin? known) known]
+        [(pair? known) #f]
+        [(eq? known 'none) #f]
+        [else
+         (guard (c [(not (cancelled? c))
+                    (hashtable-set! origins name (cons 'failed c))
+                    (note-reached! name why)
+                    #f])
+           (let ([o (find-origin name)])
+             (cond
+               [o (install-origin! 'use-plugin o)
+                  (hashtable-set! origins name o)
+                  (note-reached! name why)
+                  o]
+               [else (hashtable-set! origins name 'none) #f])))])))
+
+  (define (note-reached! name why)
+    (unless (memq name reached-order)
+      (set! reached-order (append reached-order (list name)))
+      (hashtable-set! reasons name why)))
+
+  (define (reached-origins)
+    (filter origin? (map (lambda (name) (hashtable-ref origins name #f)) reached-order)))
+
+  (define (plugin-failure name)
+    (let ([known (hashtable-ref origins name #f)])
+      (or (and (pair? known) (cdr known)) (hashtable-ref line-failures (cons 'plugin name) #f))))
+
+  (define chez-parts '(tuna lang chezscheme scheme rnrs csv7 r6rs))
+
+  (define (test-base name)
+    (let ([s (symbol->string name)])
+      (and (fx> (string-length s) 5) (string=? (substring s (fx- (string-length s) 5) (string-length s)) "-test")
+           (string->symbol (substring s 0 (fx- (string-length s) 5))))))
+
+  (define (reach-file name why)
+    (let ([part (car name)])
+      (cond
+        [(memq part chez-parts) #f]
+        [(module-file lib-root name)]
+        [(memq part fixed-ids) (when (plugin-line part) (plugin-origin! part why)) #f]
+        [(plugin-origin! part why) => (lambda (o) (module-file (origin-root o) name))]
+        [(and test-run? (test-base part))
+         => (lambda (base)
+              (let ([o (or (plugin-origin! base why) (fixed-tests-origin! base))])
+                (and o (module-file (origin-tests-root o) name))))]
+        [else #f])))
+
+  ;; start and plugins always run as the program carries them, but their
+  ;; tests are a source's, as every other plugin's are, so a test run of a
+  ;; working tree tests the tree's.
+  (define fixed-tests (make-eq-hashtable))
+
+  (define (fixed-tests-origin! id)
+    (and (memq id fixed-ids)
+         (or (hashtable-ref fixed-tests id #f)
+             (let ([o (or (guard (c [#t #f])
+                            (let ([o (exists (lambda (s) (source-origin id s #f commit-on-disk)) (all-sources))])
+                              (and o (begin (install-origin! 'use-plugin o) o))))
+                          (and (shipped-folder id) (make-origin id 'shipped #f #f #f #f #f (shipped-folder id))))])
+               (when o (hashtable-set! fixed-tests id o))
+               o))))
+
+  ;; Read as data, so what a module imports is known before it loads.
+  (define (file-imports file)
+    (guard (c [(not (cancelled? c)) '()])
+      (call-with-input-file file
+        (lambda (p)
+          (if (equal? (get-line p) "#!tuna")
+              (let loop ([imports '()])
+                (let ([form (read p)])
+                  (if (and (pair? form) (eq? (car form) 'import))
+                      (loop (append imports (filter values (map import-spec-library (cdr form)))))
+                      imports)))
+              (call-with-input-file file
+                (lambda (p)
+                (let skip ()
+                  (let ([form (guard (c [(lexical-violation? c) (eof-object)]) (read p))])
+                    (cond
+                      [(and (pair? form) (eq? (car form) 'library) (list? form))
+                       (let ([import (find (lambda (x) (and (pair? x) (eq? (car x) 'import))) (cddr form))])
+                         (if import (filter values (map import-spec-library (cdr import))) '()))]
+                      [(eof-object? form) '()]
+                      [else (skip)]))))))))))
+
+  (define (walk! names why)
+    (let ([before (+ (length reached-order) (hashtable-size fixed-tests))])
+      (let loop ([queue (map (lambda (name) (cons name why)) (filter module-name? names))])
+        (unless (null? queue)
+          (let ([name (caar queue)] [why (cdar queue)])
+            (if (hashtable-contains? visited name)
+                (loop (cdr queue))
+                (begin
+                  (hashtable-set! visited name '())
+                  ;; A plugin's test modules test the plugin, so reaching one
+                  ;; reaches the plugin's own modules too.
+                  (let* ([file (reach-file name why)]
+                         [base (and test-run? (test-base (car name)))]
+                         [imports (append (if file (file-imports file) '()) (if base (list (list base)) '()))])
+                    (hashtable-set! visited name imports)
+                    (loop (append (cdr queue) (map (lambda (i) (cons i `(imported-by ,name))) imports)))))))))
+      (fx> (+ (length reached-order) (hashtable-size fixed-tests)) before)))
+
+  (define (reach-failure name)
+    (let ([seen (make-hashtable equal-hash equal?)])
+      (let find-in ([name name])
+        (and (not (hashtable-contains? seen name))
+             (begin
+               (hashtable-set! seen name #t)
+               (or (plugin-failure (car name))
+                   (let ([base (and test-run? (test-base (car name)))]) (and base (plugin-failure base)))
+                   (exists find-in (hashtable-ref visited name '()))))))))
+
+  ;;; Libraries
+
+  (define-record-type location
+    (nongenerative)
+    (sealed #t)
+    (fields folder line roots))
+
+  (define library-locations (make-eq-hashtable))
+
+  (define (located-libraries)
+    (sort symbol<? (vector->list (hashtable-keys library-locations))))
+
+  ;; Nothing is compiled into a library's folder, which other Tunas share:
+  ;; the object half of each root is in this configuration's compiled
+  ;; folder.
+  (define (make-library-location id folder line compiled)
+    (make-location folder line
+      (let ([roots (library-line-roots line)])
+        (if roots
+            (map (lambda (root) (cons (string-append folder "/" (car root)) (string-append compiled "/" (cdr root))))
+                 roots)
+            (list (cons folder compiled))))))
+
+  (define (library-build-log id) (format "~a/libraries/~a.log" (build-log-folder) id))
+
+  (define (check-library-folder! who id line folder)
+    (for-each
+      (lambda (root)
+        (for-each
+          (lambda (file)
+            (when (reserved-library-name? (car file))
+              (errorf who "library ~a holds the library ~s, a name Tuna keeps for itself" id (car file)))
+            (when (tuna-file? (cdr file))
+              (errorf who "library ~a holds the Tuna module ~s; install it with a use-plugin line" id (car file))))
+          (library-files (car root))))
+      (location-roots (make-library-location id folder line folder))))
+
+  (define (descendant who id)
+    (lambda (url commits)
+      (and url
+           (let* ([url (git-address url)]
+                  [full (map (lambda (c) (repository-revision! who url c #f)) commits)])
+             (call-off-main
+               (lambda ()
+                 (let ([found (find (lambda (commit)
+                                      (for-all (lambda (other) (or (string=? other commit) (commit-contains? store-root url other commit)))
+                                               full))
+                                    full)])
+                   (and found (list-ref commits (let loop ([i 0] [fs full]) (if (eq? (car fs) found) i (loop (fx+ i 1) (cdr fs)))))))))))))
+
+  (define (place-library! id line)
+    (cond
+      [(library-line-clause line 'local)
+       => (lambda (folder)
+            (let ([folder (local-folder folder)])
+              (check-library-folder! 'library id line folder)
+              (make-library-location id folder line (format "~a/libraries/~a/local-~a" compiled-root id (path-key folder)))))]
+      [else
+       (let* ([url (git-address (library-line-clause line 'git))]
+              [given (library-line-clause line 'commit)]
+              ;; A full commit whose folder is finished needs no git, which
+              ;; would cost every start a process per library.
+              [commit (if (and (full-commit? given) (entry-built? (format "~a/libraries/~a/~a" store-root id given)))
+                          given
+                          (repository-revision! 'library url given #f))]
+              [folder (format "~a/libraries/~a/~a" store-root id commit)])
+         (unless (hashtable-contains? held folder)
+          (let ([fd (call-off-main
+                     (lambda ()
+                       (use-entry! 'library folder
+                         (lambda (target)
+                           (update-repository! 'library store-root url #f
+                             (lambda () (fill-library-folder! 'library store-root url commit target)))
+                           (run-build! 'library (format "library ~a" id) target (library-line-build line) program
+                             (library-build-log id))
+                           (check-library-folder! 'library id line target)))))])
+           (hashtable-set! held folder fd)))
+         (make-library-location id folder line (format "~a/libraries/~a/~a" compiled-root id commit)))]))
 
   (define (loaded-location? location)
-    (pair? (loaded-libraries-under (location-folder location))))
+    (and location
+         (exists (lambda (name)
+                   (let ([source (library-source name)])
+                     (under? (location-folder location) source)))
+                 (library-list))))
+
+  (define (library-source name)
+    (let-values ([(source object found?)
+                  (default-library-search-handler 'import name (library-directories) (library-extensions))])
+      source))
 
   ;; Chez loads a library once per process, so a library whose libraries
-  ;; are loaded keeps its files until the next start.
+  ;; are loaded keeps its folder until the next start.
   (define (locate-library! id requests)
     (let-values ([(line overridden) (choose-library-line 'library id requests (descendant 'library id))])
       (for-each
@@ -763,24 +694,47 @@
         overridden)
       (let ([current (hashtable-ref library-locations id #f)])
         (cond
-          [(and current (library-lines-equal? (location-line current) line)
-                (or (not (library-line-clause line 'git))
-                    (installed-library-from? (location-folder current) (library-line-with-git line))))
-           (void)]
+          [(and current (library-lines-equal? (location-line current) line)) (void)]
           [(and current (loaded-location? current))
            (report-warning-once 'library
              (format "library ~a is loaded, so its new line takes effect when Tuna starts again" id))]
-          [(place-library! id line requests) => (lambda (location) (hashtable-set! library-locations id location))]
-          [else (hashtable-delete! library-locations id)]))))
+          [else
+           (let ([location (place-library! id line)])
+             (check-library-clash! id location)
+             (hashtable-set! library-locations id location))]))))
 
-  (define (failure-text c)
-    (if (condition? c)
-        (condition-text (apply condition (remp who-condition? (simple-conditions c))))
-        (condition-text c)))
+  ;; Chez's lookup takes the first root that holds a name, so a second
+  ;; library holding it would be passed over without a word.
+  (define (check-library-clash! id location)
+    (let ([owners (make-hashtable equal-hash equal?)])
+      (for-each
+        (lambda (other)
+          (unless (eq? other id)
+            (for-each (lambda (name) (hashtable-set! owners name other))
+                      (location-names (hashtable-ref library-locations other #f)))))
+        (located-libraries))
+      (for-each
+        (lambda (name)
+          (let ([other (hashtable-ref owners name #f)])
+            (when other
+              (errorf 'library "library ~a and library ~a both hold the library ~s" id other name))))
+        (location-names location))))
 
-  (define (wrapped-failure who text c)
-    (condition (make-error) (make-who-condition who)
-      (make-message-condition (format "~a: ~a" text (failure-text c)))))
+  ;; A library's folder is read once per process: walking a large one,
+  ;; such as chez-h2o's with H2O's build inside it, for every library
+  ;; placed would cost each start more than everything else it reads.
+  (define location-names-read (make-hashtable equal-hash equal?))
+
+  (define (location-names location)
+    (let ([key (location-roots location)])
+      (or (hashtable-ref location-names-read key #f)
+          (let ([names (map car (apply append (map (lambda (root) (library-files (car root))) key)))])
+            (hashtable-set! location-names-read key names)
+            names))))
+
+  (define (full-commit? commit)
+    (and (string? commit) (fx= (string-length commit) 40)
+         (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list commit))))
 
   (define (fail-library! id requests c)
     (for-each
@@ -788,78 +742,51 @@
         (cond
           [(memq requester '(configuration repl))
            (hashtable-set! line-failures (cons 'library id) c)]
-          [(and (pair? requester) (eq? (car requester) 'plugin))
-           (unless (hashtable-contains? line-failures requester)
-             (hashtable-set! line-failures requester
+          [(and (pair? requester) (memq (car requester) '(plugin test-files)))
+           (unless (hashtable-contains? line-failures (cons 'plugin (cdr requester)))
+             (hashtable-set! line-failures (cons 'plugin (cdr requester))
                (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c)))]
           [else (report-once c)]))
-      (let loop ([requesters (map cdr requests)] [unique '()])
-        (cond
-          [(null? requesters) (reverse unique)]
-          [(member (car requesters) unique) (loop (cdr requesters) unique)]
-          [else (loop (cdr requesters) (cons (car requesters) unique))]))))
+      (fold-right (lambda (r kept) (if (member r kept) kept (cons r kept))) '() (map cdr requests))))
 
   (define (requests-of requester folder)
     (guard (c [(not (cancelled? c))
-               (if (and (pair? requester) (eq? (car requester) 'plugin))
-                   (hashtable-set! line-failures requester c)
+               (if (and (pair? requester) (memq (car requester) '(plugin test-files)))
+                   (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
                    (report-once c))
                '()])
       (map (lambda (line) (cons line requester))
-           (read-library-requests (if (and (pair? requester) (eq? (car requester) 'plugin)) 'use-plugin 'library)
+           (read-library-requests (if (eq? (car requester) 'library) 'library 'use-plugin)
              (string-append folder "/tuna.deps")))))
-
-  ;; A plugin being installed or updated has no line yet, or one for its
-  ;; previous commit, so it asks for the libraries of the commit it is
-  ;; getting, and remove-unused-plugins! leaves it alone.
-  (define installing (make-eq-hashtable))
-
-  (define (call-installing id thunk)
-    (define (done!)
-      (let ([n (fx- (hashtable-ref installing id 1) 1)])
-        (if (fx= n 0) (hashtable-delete! installing id) (hashtable-set! installing id n))))
-    (hashtable-update! installing id fx1+ 0)
-    (let ([result (guard (c [#t (done!) (raise c)]) (thunk))])
-      (done!)
-      result))
-
-  (define (lined-plugins)
-    (filter installed-source
-      (fold-right (lambda (id ids) (if (memq id ids) ids (cons id ids)))
-                  '()
-                  (append (map line-id (append configuration-lines repl-lines))
-                          (sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
-                                (vector->list (hashtable-keys installing)))))))
 
   (define (base-requests)
     (append
       (map (lambda (line) (cons line 'configuration)) configuration-library-lines)
       (map (lambda (line) (cons line 'repl)) repl-library-lines)
       (apply append
-        (map (lambda (id)
-               (append (requests-of (cons 'tuna id) (own-plugin-folder id))
-                       (requests-of (cons 'test-files id) (string-append (own-plugin-folder id) "/tests"))))
-             (own-plugin-ids)))
-      (apply append
-        (map (lambda (id) (requests-of (cons 'plugin id) (install-folder id (installed-source id))))
-             (lined-plugins)))))
+        (map (lambda (o)
+               (append (requests-of (cons 'plugin (origin-name o)) (origin-folder o))
+                       (if test-run?
+                           (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests"))
+                           '())))
+             (reached-origins)))))
 
   (define (request-ids requests)
     (fold-left (lambda (ids r) (if (memq (library-line-id (car r)) ids) ids (append ids (list (library-line-id (car r))))))
                '() requests))
 
+  (define library-requesters (make-eq-hashtable))
+
   ;; A library may name libraries of its own, so the libraries chosen give
   ;; requests in turn, until the choices settle.
   (define (resolve-libraries!)
     (let ([base (base-requests)])
-      (hashtable-clear! unavailable-libraries)
       (hashtable-clear! library-requesters)
       (let loop ([extra '()] [earlier '()])
         (let ([requests (append base extra)])
           (for-each
             (lambda (id)
               (hashtable-delete! line-failures (cons 'library id))
-              (hashtable-delete! unavailable-libraries id)
               (let ([mine (filter (lambda (r) (eq? (library-line-id (car r)) id)) requests)])
                 (hashtable-set! library-requesters id (map cdr mine))
                 (guard (c [(not (cancelled? c)) (fail-library! id mine c)])
@@ -884,104 +811,8 @@
                    (make-message-condition "the tuna.deps files of the libraries chosen ask for one another in a cycle that never settles")))]
               [else (loop next (cons extra earlier))]))))))
 
-  (define unavailable-libraries (make-eq-hashtable))
-  (define library-requesters (make-eq-hashtable))
-
-  (define (needing-plugins)
-    (let ([needing (make-eq-hashtable)])
-      (vector-for-each
-        (lambda (id)
-          (let walk ([requesters (hashtable-ref library-requesters id '())] [seen (list id)])
-            (for-each
-              (lambda (r)
-                (cond
-                  [(not (pair? r)) (void)]
-                  [(eq? (car r) 'tuna)
-                   (unless (hashtable-contains? needing (cdr r)) (hashtable-set! needing (cdr r) id))]
-                  [(and (eq? (car r) 'library) (not (memq (cdr r) seen)))
-                   (walk (hashtable-ref library-requesters (cdr r) '()) (cons (cdr r) seen))]))
-              requesters)))
-        (hashtable-keys unavailable-libraries))
-      needing))
-
-  ;; A failed build is kept beside the plugin's folder, so every start from
-  ;; the install leaves the plugin out, as tuna --install did.
-  (define (build-failure-file id) (string-append (own-plugin-folder id) ".failed"))
-
-  (define (failed-builds)
-    (let ([failed (make-eq-hashtable)])
-      (when (file-directory? own-plugins-root)
-        (for-each
-          (lambda (entry)
-            (when (string=? (path-extension entry) "failed")
-              (hashtable-set! failed (string->symbol (path-root entry))
-                (read-text-file (string-append own-plugins-root "/" entry)))))
-          (directory-list own-plugins-root)))
-      failed))
-
-  (define (build-own-plugins!)
-    (for-each
-      (lambda (id)
-        (let ([folder (own-plugin-folder id)])
-          (delete-file (build-failure-file id) #f)
-          (when (file-exists? (string-append folder "/build.ss"))
-            (start-build-log! (build-log id))
-            (guard (c [(not (cancelled? c))
-                       (write-file-atomically! (build-failure-file id) (failure-text c))])
-              (call-paused 'install folder "plugin"
-                (lambda () (run-build! 'install (format "plugin ~a" id) folder folder #f tuna-program (build-log id))))))))
-      (own-plugin-ids)))
-
-  ;; Imports are read from source, so a form that would load a plugin left
-  ;; out of the install fails before anything loads, naming the plugin and
-  ;; why. A module counts only where the lookup finds it in its own
-  ;; plugin's root, so a stand-in in lib/ or an installed plugin loads.
-  (define needing #f)
-  (define failed #f)
-  (define reached #f)
-
-  (define (forget-left-out!)
-    (set! needing #f)
-    (set! failed #f)
-    (set! reached #f))
-
-  (define (find-left-out!)
-    (unless reached
-      (set! needing (needing-plugins))
-      (set! failed (failed-builds))
-      (set! reached (make-hashtable equal-hash equal?))))
-
-  (define (left-out-id? id)
-    (or (hashtable-contains? needing id) (hashtable-contains? failed id)))
-
-  (define (reached-left-out name)
-    (find-left-out!)
-    (and (fx> (fx+ (hashtable-size needing) (hashtable-size failed)) 0)
-         (let reach ([name name])
-           (if (hashtable-contains? reached name)
-               (hashtable-ref reached name #f)
-               (begin
-                 (hashtable-set! reached name #f)
-                 (let ([found (if (and (left-out-id? (car name)) (own-plugin-file? (car name) (library-source name)))
-                                  (car name)
-                                  (exists reach (module-imports name)))])
-                   (hashtable-set! reached name found)
-                   found))))))
-
-  (define (unavailable-library-of plugin) (find-left-out!) (hashtable-ref needing plugin #f))
-  (define (build-failure-of plugin) (find-left-out!) (hashtable-ref failed plugin #f))
-
-  (define (install-own-libraries!)
-    (unless installing-own?
-      (assertion-violation 'plugins:install-all! "only a Tuna started by plugins:start-install! installs"))
-    (build-own-plugins!)
-    (read-configuration-lines!)
-    (sort (lambda (a b) (string<? (symbol->string (car a)) (symbol->string (car b))))
-          (let-values ([(ids failures) (hashtable-entries unavailable-libraries)])
-            (map cons (vector->list ids) (vector->list failures)))))
-
-  ;; No plugin's import reaches a library its tests name, so install loads
-  ;; each of its libraries, compiling them before tests run.
+  ;; No plugin's import reaches a library its tests name, so an install
+  ;; for a test run compiles each of them before tests run.
   (define (test-library-names)
     (apply append
       (map (lambda (id)
@@ -993,16 +824,40 @@
                  '()))
            (located-libraries))))
 
-  (define (library-roots)
-    (append
-      (map (lambda (id) (cons (install-root id (installed-source id)) (cache-folder "plugins" id)))
-           (installed-plugins))
-      (apply append
-        (map (lambda (id) (location-pairs (hashtable-ref library-locations id #f) id)) (located-libraries)))))
+  ;;; Roots
 
-  ;; The user's own module wins over an installed plugin's or library's of
-  ;; the same name, as the configuration's line wins over a plugin's; one
-  ;; that replaces Tuna's own is the usual stand-in and goes unreported.
+  ;; start and plugins come first, since nothing replaces them; the
+  ;; program's other plugins come last, for a name no source holds.
+  (define (set-roots!)
+    (let-values ([(fixed others) (partition (lambda (root) (or (memq (kernel-root-id root) fixed-ids)
+                                                                (not (kernel-root-id root))))
+                                            kernel-directories)])
+      (let ([plugin-roots (map (lambda (o) (cons (origin-root o) (origin-compiled o)))
+                               (remp (lambda (o) (eq? (origin-kind o) 'shipped)) (reached-origins)))]
+            [test-roots (if test-run?
+                            (filter (lambda (root) (file-directory? (car root)))
+                              (map (lambda (o) (cons (origin-tests-root o) (string-append (origin-compiled o) "-tests")))
+                                   (reached-origins)))
+                            '())]
+            [library-roots (apply append (map (lambda (id) (location-roots (hashtable-ref library-locations id #f)))
+                                              (located-libraries)))]
+            [shipped-tests (if test-run?
+                               (filter (lambda (root) (file-directory? (car root)))
+                                 (map (lambda (o) (cons (origin-tests-root o)
+                                                        (if (eq? (origin-kind o) 'shipped)
+                                                            (format "~a/shipped/~a-tests" compiled-root (origin-name o))
+                                                            (string-append (origin-compiled o) "-tests"))))
+                                      (filter values (map (lambda (id) (hashtable-ref fixed-tests id #f)) fixed-ids))))
+                               '())])
+        (record-compiled-configuration!)
+        (library-directories
+          (append fixed (list (cons lib-root (string-append compiled-root "/lib")))
+                  plugin-roots test-roots shipped-tests library-roots others))
+        (report-lib-overrides! (append plugin-roots library-roots)))))
+
+  ;; The user's own module wins over a plugin's or a library's of the same
+  ;; name; one that replaces a module of the program is the usual stand-in
+  ;; and goes unreported.
   (define (report-lib-overrides! roots)
     (for-each
       (lambda (file)
@@ -1011,6 +866,13 @@
           (when source
             (report-warning-once 'import (format "~a in lib/ replaces ~a" (car file) source)))))
       (library-files lib-root)))
+
+  (define (module-file-of name)
+    (let-values ([(source object found?)
+                  (default-library-search-handler 'import name (library-directories) (library-extensions))])
+      source))
+
+  ;;; Taking turns
 
   ;; Installs wait their turn, since each reads and changes what the
   ;; others do. A task leaves its dynamic extent each time it pauses, so
@@ -1035,275 +897,666 @@
       (end-turn!)
       (apply values results)))
 
-  (define (resolve! lines)
+  (define (reach-names! names why)
+    (call-resolving 'import
+      (lambda ()
+        (when (walk! names why)
+          (resolve-libraries!)
+          (set-roots!)))))
+
+  ;;; Reading the configuration
+
+  (define (form-imports form)
+    (cond
+      [(and (pair? form) (eq? (car form) 'import) (list? form)) (filter values (map import-spec-library (cdr form)))]
+      [(and (pair? form) (eq? (car form) 'begin) (list? form)) (apply append (map form-imports (cdr form)))]
+      [(plugin-line? form)
+       (cons (list (line-name form))
+             (let ([config (line-config form)]) (if config (apply append (map form-imports (cdr config))) '())))]
+      [else '()]))
+
+  (define (read-configuration! extra-names)
+    (let ([forms (text-forms (configuration-text))])
+      (set! configuration-forms forms)
+      (set! configuration-sources (first-lines forms source-line? line-name 'source))
+      (set! configuration-lines (first-lines forms plugin-line? line-name 'use-plugin))
+      (set! configuration-library-lines (first-lines forms library-line? library-line-id 'library))
+      (call-resolving 'use-plugin
+        (lambda ()
+          (begin-operation!)
+          (forget-origins!)
+          ;; Every git source gets its commit, so a source no plugin is
+          ;; taken from yet is recorded and reported too.
+          (for-each (lambda (s) (when (line-clause s 'git) (guard (c [(not (cancelled? c)) (void)]) (source-commit! s))))
+                    configuration-sources)
+          ;; A line's plugin is installed even where lib/ replaces its
+          ;; modules, so the replacement is reported.
+          (for-each (lambda (line) (plugin-origin! (line-name line) 'configuration)) configuration-lines)
+          ;; A test run loads test-runner, whose tests name the test
+          ;; library every test file imports.
+          (walk! (append (apply append (map form-imports forms)) extra-names (if test-run? '((test-runner)) '()))
+                 'configuration)
+          (resolve-libraries!)
+          (set-roots!)))
+      (write-missing-commits!)
+      (report-sources!)))
+
+  ;; A git line with no commit follows its branch, and gets the commit it
+  ;; was installed at, so that init.ss names what runs. Only a commit still
+  ;; missing is written, in the text as it is now.
+  (define (write-missing-commits!)
+    (let ([edits (append
+                   (filter values
+                     (map (lambda (s)
+                            (and (line-clause s 'git) (not (line-clause s 'commit))
+                                 (let ([c (hashtable-ref source-commits (line-name s) #f)])
+                                   (and (string? c) (list 'source (line-name s) c)))))
+                          configuration-sources))
+                   (filter values
+                     (map (lambda (line)
+                            (and (line-clause line 'git) (not (line-clause line 'commit))
+                                 (let ([o (hashtable-ref origins (line-name line) #f)])
+                                   (and (origin? o) (list 'plugin (line-name line) (origin-commit o))))))
+                          configuration-lines)))])
+      (unless (null? edits)
+        (edit-configuration!
+          (lambda (text)
+            (fold-left
+              (lambda (text edit)
+                (let ([span (line-span (car edit) (cadr edit) (top-level-spans text configuration-file*))])
+                  (if (and span (not (line-clause (span-datum span) 'commit)))
+                      (text-with-clause text span 'commit (caddr edit))
+                      text)))
+              text edits))))))
+
+  ;; Edits of init.ss wait for one another, across every Tuna on the
+  ;; machine, so no Tuna writes over a change it has not read.
+  ;; The lock is taken and released on the thread that edits, so a cancel
+  ;; of the waiting task cannot leave it held. change is a procedure of the
+  ;; text alone, since it runs off the main thread.
+  (define (edit-configuration! change)
+    (call-off-main
+      (lambda ()
+        (make-folders! (string-append store-root "/configurations"))
+        (let ([lock (lock-file! (format "~a/configurations/~a.lock" store-root (path-key configuration-file*)) 'exclusive)])
+          (guard (c [#t (unlock-file! lock) (raise c)])
+            (let* ([text (configuration-text)] [new (change text)])
+              (unless (string=? new text)
+                (make-folders! (path-parent configuration-file*))
+                (write-file-atomically! configuration-file* new))
+              (unlock-file! lock)
+              new))))))
+
+  ;;; Reports at start
+
+  (define program-repositories (make-hashtable string-hash string=?))
+
+  (define (program-repository? url)
+    (and program-commit (repository-present? store-root url)
+         (let ([known (hashtable-ref program-repositories url 'unknown)])
+           (if (eq? known 'unknown)
+               (let ([found (call-off-main (lambda () (and (repository-commit store-root url program-commit) #t)))])
+                 (hashtable-set! program-repositories url found)
+                 found)
+               known))))
+
+  (define (sources-after name)
+    (let ([tail (memp (lambda (s) (eq? (line-name s) name)) (all-sources))])
+      (if tail (cdr tail) '())))
+
+  (define (report-sources!)
+    (let ([shadowed
+           (filter values
+             (map (lambda (o)
+                    (and (origin-source o)
+                         (let ([line (plugin-line (origin-name o))])
+                           (not (and line (line-clause line 'source))))
+                         (let* ([later (sources-after (origin-source o))]
+                                [holders (filter (lambda (s)
+                                                   (guard (c [#t #f]) (source-origin (origin-name o) s #f commit-on-disk)))
+                                                 later)])
+                           (and (pair? holders)
+                                (format "~a from ~a, also in ~{~a~^, ~}" (origin-name o) (origin-source o)
+                                  (map line-name holders))))))
+                  (reached-origins)))])
+      (unless (null? shadowed)
+        (report-warning 'source
+          (format "plugins held by more than one source come from the first: ~{~a~^; ~}. A line naming the source, such as (use-plugin NAME (source S)), chooses one"
+            shadowed))))
     (for-each
-      (lambda (line)
-        (let ([key (cons 'plugin (line-id line))])
-          (hashtable-delete! line-failures key)
-          (guard (c [(not (cancelled? c)) (hashtable-set! line-failures key c)])
-            (resolve-plugin-line! line))))
-      lines)
-    (refresh-roots!))
+      (lambda (entry)
+        (let ([kind (car entry)] [name (cadr entry)] [url (caddr entry)] [commit (cadddr entry)])
+          (when (and commit (guard (c [#t #f])
+                              (and (program-repository? url)
+                                   (call-off-main (lambda () (paths-differ? store-root url program-commit commit program-paths))))))
+            (report-warning 'source
+              (format "~a ~a is at ~a, where the program's own files differ from this Tuna's (~a): run install.sh"
+                kind name (substring commit 0 (min 8 (string-length commit))) program-commit)))))
+      (append
+        (filter values
+          (map (lambda (s)
+                 (let ([c (hashtable-ref source-commits (line-name s) #f)])
+                   (and (string? c) (list 'source (line-name s) (git-address (line-clause s 'git)) c))))
+               configuration-sources))
+        (filter values
+          (map (lambda (o)
+                 (and (eq? (origin-kind o) 'git) (not (origin-source o))
+                      (list 'plugin (origin-name o) (origin-address o) (origin-commit o))))
+               (reached-origins))))))
 
-  (define (resolve-roots!)
-    (resolve-libraries!)
-    (forget-left-out!)
-    (let ([roots (library-roots)]
-          [own (apply append
-                 (map (lambda (id)
-                        (let ([objects (format "~a/library/~a" cache-root id)]
-                              [tests (string-append (own-plugin-folder id) "/tests/lib")])
-                          (cons (cons id (cons (own-plugin-root id) objects))
-                                (if (file-directory? tests)
-                                    (list (cons (string->symbol (format "~a-test" id)) (cons tests objects)))
-                                    '()))))
-                      (own-plugin-ids)))])
-      (set! other-roots
-        (append (kept-kernel-roots) (list (cons lib-root (string-append cache-root "/lib"))) roots))
-      (hashtable-clear! own-roots)
-      (for-each (lambda (entry) (hashtable-set! own-roots (car entry) (cdr entry))) own)
-      (library-directories (append other-roots (map cdr own)))
-      (report-lib-overrides! roots)))
+  ;;; Questions about plugins
 
-  (define (refresh-roots!)
-    (call-resolving 'use-plugin resolve-roots!))
+  (define (source-names-in-order) (map line-name (all-sources)))
 
-  ;; Positions are in characters, so they index the text as read.
-  (define-record-type span
+  (define (reached-plugins) (map origin-name (remp (lambda (o) (eq? (origin-kind o) 'shipped)) (reached-origins))))
+
+  (define (plugin-commit id)
+    (let ([o (hashtable-ref origins id #f)])
+      (and (origin? o) (origin-commit o))))
+
+  ;; Saved data is filed by the address a plugin comes from, so a fork, or
+  ;; a working tree, starts with data of its own.
+  (define (module-plugin-source name)
+    (if (module-file lib-root name)
+        'user
+        (let* ([known (lambda (part)
+                        (let ([o (hashtable-ref origins part #f)])
+                          (if (origin? o) o (find-origin part))))]
+               [o (or (known (car name)) (let ([base (and test-run? (test-base (car name)))]) (and base (known base))))])
+          (cond
+            [(and (origin? o) (origin-address o))]
+            [(module-file-of name) 'tuna]
+            [else 'user]))))
+
+  (define (source-names s)
+    (guard (c [#t '()])
+      (let ([local (line-clause s 'local)])
+        (if local
+            (let ([folder (string-append (local-folder local) "/plugins")])
+              (if (file-directory? folder)
+                  (filter (lambda (name) (holds-locally? (format "~a/~a" folder name) name))
+                          (map string->symbol (directory-list folder)))
+                  '()))
+            (map car (source-listing (git-address (line-clause s 'git)) (source-commit! s)))))))
+
+  (define (available-plugins)
+    (let ([seen (make-eq-hashtable)])
+      (sort (lambda (a b) (symbol<? (car a) (car b)))
+        (apply append
+          (map (lambda (s)
+                 (filter values
+                   (map (lambda (name)
+                          (and (not (memq name fixed-ids)) (not (hashtable-contains? seen name))
+                               (begin (hashtable-set! seen name #t) (cons name (line-name s)))))
+                        (source-names s))))
+               (all-sources))))))
+
+  (define (reason-text why)
+    (cond
+      [(and (pair? why) (eq? (car why) 'imported-by)) (format "imported by ~s" (cadr why))]
+      [else (format "~a" why)]))
+
+  (define-record-type plugin-entry
     (nongenerative)
     (sealed #t)
-    (fields start end datum annotation))
+    (fields name source commit reason also-in))
 
-  (define (top-level-spans text)
-    (let ([p (open-string-input-port text)]
-          [sfd (make-source-file-descriptor configuration-file* (open-bytevector-input-port (string->utf8 text)))])
-      (let loop ([position 0] [spans '()])
-        (let-values ([(form end) (get-datum/annotations p sfd position)])
-          (cond
-            [(eof-object? form) (reverse spans)]
-            [(annotation? form)
-             (let ([source (annotation-source form)])
-               (loop end (cons (make-span (source-object-bfp source) (source-object-efp source)
-                                 (annotation-stripped form) form)
-                               spans)))]
-            [else (loop end spans)])))))
+  (define (plugin-entries)
+    (map (lambda (o)
+           (let ([line (plugin-line (origin-name o))])
+             (make-plugin-entry (origin-name o)
+                   (cond
+                     [(origin-source o) (format "source ~a" (origin-source o))]
+                     [(eq? (origin-kind o) 'git) (origin-address o)]
+                     [(eq? (origin-kind o) 'local) (format "local ~a" (origin-folder o))]
+                     [else "the program"])
+                   (origin-commit o)
+                   (if (and line (memq line configuration-lines)) "a line in init.ss" (reason-text (hashtable-ref reasons (origin-name o) 'configuration)))
+                   (if (and (origin-source o) (not (and line (line-clause line 'source))))
+                       (let ([later (sources-after (origin-source o))])
+                         (map line-name (filter (lambda (s) (memq (origin-name o) (source-names s))) later)))
+                       '()))))
+         (reached-origins)))
 
-  (define (imports-tuna? form)
-    (and (list? form) (pair? form) (eq? (car form) 'import)
-         (exists (lambda (spec) (equal? (import-spec-library spec) '(tuna))) (cdr form))))
+  (define (plugin-history id)
+    (let ([o (hashtable-ref origins id #f)])
+      (unless (and (origin? o) (eq? (origin-kind o) 'git))
+        (errorf 'plugins:history "~a does not come from a git repository" id))
+      (let ([branch-tip (let ([s (and (origin-source o) (find-source (origin-source o)))])
+                          (repository-revision! 'plugins:history (origin-address o) #f
+                            (if s (line-clause s 'branch) (line-clause (plugin-line id) 'branch))))])
+        (call-off-main
+          (lambda () (folder-commits 'plugins:history store-root (origin-address o) branch-tip (origin-dir o)))))))
 
-  ;; After the last line, else after an import of (tuna), else at the
-  ;; start.
-  (define (insertion-point who spans)
-    (let ([lines (filter (lambda (s) (plugin-line? (span-datum s))) spans)])
-      (cond
-        [(pair? lines) (span-end (car (last-pair lines)))]
-        [(find (lambda (s) (imports-tuna? (span-datum s))) spans) => span-end]
-        [else 0])))
+  ;;; Changing init.ss: install, remove, update, go back
 
-  (define (line-span id spans)
-    (find (lambda (s) (and (plugin-line? (span-datum s)) (eq? (line-id (span-datum s)) id))) spans))
-
-  (define (write-configuration! text)
-    (make-folders! (path-parent configuration-file*))
-    (write-file-atomically! configuration-file* text))
-
-  (define (line-text line) (format "~s" line))
-
-  (define (text-with text start end new)
-    (string-append (substring text 0 start) new (substring text end (string-length text))))
-
-  (define (insert-configuration-line! who line)
-    (let* ([text (configuration-text)] [at (insertion-point who (top-level-spans text))])
-      (write-configuration! (text-with text at at (string-append "\n" (line-text line))))
-      (set-configuration-line! (line-id line) line)))
-
-  ;; Only the commit's text changes, so the rest of the line, its comments
-  ;; and its config clause's code stay as written.
-  (define (text-with-commit text line commit)
-    (let* ([parts (cdr (annotation-expression line))]
-           [old (find (lambda (c) (eq? (car (annotation-stripped c)) 'commit)) (cdr parts))])
-      (if old
-          (let ([s (annotation-source (cadr (annotation-expression old)))])
-            (text-with text (source-object-bfp s) (source-object-efp s) (format "~s" commit)))
-          (let ([at (source-object-efp
-                      (annotation-source
-                        (car (last-pair (remp (lambda (c) (config-clause? (annotation-stripped c))) parts)))))])
-            (text-with text at at (format " (commit ~s)" commit))))))
-
-  ;; The line as the file holds it now, which may have been edited since
-  ;; the configuration last ran.
-  (define (write-configuration-commit! who line commit)
-    (let* ([id (line-id line)] [text (configuration-text)] [span (line-span id (top-level-spans text))])
-      (cond
-        [span
-         (write-configuration! (text-with-commit text (span-annotation span) commit))
-         (set-configuration-line! id (line-with-commit (span-datum span) commit))]
-        [else (insert-configuration-line! who (line-with-commit line commit))])))
-
-  ;; Other tasks may have edited the file while this one paused, so only
-  ;; the plugin's own line is touched, in the text as it is now. With no
-  ;; replacement, the newline insert-configuration-line! put before the
-  ;; line goes with it.
-  (define (replace-line-text! id replacement)
-    (let* ([text (configuration-text)] [span (line-span id (top-level-spans text))])
-      (when span
-        (write-configuration!
-          (if replacement
-              (text-with text (span-start span) (span-end span) replacement)
-              (let ([start (span-start span)])
-                (text-with text
-                  (if (and (fx> start 0) (char=? (string-ref text (fx- start 1)) #\newline))
-                      (fx- start 1)
-                      start)
-                  (span-end span) "")))))))
-
-  ;; Commented out rather than deleted, so that a config clause's code is
-  ;; kept for the user.
-  (define (comment-out-configuration-line! id)
-    (let* ([text (configuration-text)] [span (line-span id (top-level-spans text))])
-      (when span
-        (write-configuration! (text-with text (span-start span) (span-start span) "#;"))))
-    (set-configuration-line! id #f))
-
-  ;; The plugin's libraries are part of its install, so a plugin whose
-  ;; libraries fail is installed no more than one whose build fails.
   (define (install-plugin! line)
-    (unless (plugin-line? line)
-      (assertion-violation 'install-plugin! "not a use-plugin line" line))
     (check-main-thread 'install-plugin!)
-    (let ([id (line-id line)])
-      (check-not-start-plugin 'install-plugin! id)
+    (let ([id (line-name line)])
+      (when (memq id fixed-ids)
+        (errorf 'install-plugin! "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id))
       (when (configuration-line id)
         (assertion-violation 'install-plugin! "the configuration has a line for the plugin" id))
-      (let ([source (or (resolve-line line)
-                        (assertion-violation 'install-plugin! "no source for the plugin" id))])
-        (insertion-point 'install-plugin! (top-level-spans (configuration-text)))
-        (let* ([installed? (installed-source id)]
-               [commit (install-paused! 'install-plugin! source)]
-               [key (cons 'plugin id)])
-          (hashtable-delete! line-failures key)
-          (guard (c [#t (unless installed? (uninstall! id)) (raise c)])
-            (call-installing id refresh-roots!))
-          (let ([failure (hashtable-ref line-failures key #f)])
-            (when failure
-              (unless installed? (uninstall! id))
-              (refresh-roots!)
-              (raise failure)))
-          (insert-configuration-line! 'install-plugin! (line-with-commit line commit))))))
-
-  (define update-plugin!
-    (case-lambda
-      [(id) (update-plugin! id #f)]
-      [(id commit)
-       (unless (install-id? id) (assertion-violation 'update-plugin! "not a plugin id" id))
-       (unless (or (not commit) (string? commit)) (assertion-violation 'update-plugin! "not a commit" commit))
-       (check-main-thread 'update-plugin!)
-       (let ([found (or (installed-source id) (assertion-violation 'update-plugin! "not installed" id))])
-         (when (install-source-local found)
-           (assertion-violation 'update-plugin! "a local plugin is not fetched" id))
-         (update-installed-plugin! id commit found))]))
-
-  (define (update-installed-plugin! id commit found)
-    (let* ([text (configuration-text)]
-           [span (line-span id (top-level-spans text))]
-           [line (cond [span (span-datum span)] [(repl-line id)] [else `(use-plugin ,id)])]
-           [source (or (resolve-line line)
-                       (and (install-source-git found)
-                            `(use-plugin ,id ,@(source-clauses found)))
-                       (assertion-violation 'update-plugin! "no source for the plugin" id))]
-           [url (git-address (line-clause source 'git))]
-           [folder (plugin-folder id)]
-           [dir (line-clause source 'dir)]
-           [root (if dir (string-append folder "/" dir) folder)]
-           [previous-commit (checked-out-commit folder)]
-           [previous-line-text (and span (substring text (span-start span) (span-end span)))]
-           [previous-line (configuration-line id)]
-           [key (cons 'plugin id)])
-      (define (go-back!)
-        (when (install-source-git found)
-          (write-install-source! id (source-clauses found)))
-        (call-paused 'update-plugin! folder "plugin"
-          (lambda ()
-            (when (install-source-git found)
-              (git 'update-plugin! url "-C" folder "remote" "set-url" "origin" (install-source-git found)))
-            (when previous-commit
-              (git 'update-plugin! url "-C" folder "checkout" "--quiet" "--detach" previous-commit))))
-        ;; The update has failed already, so a failed build of the
-        ;; previous commit is only reported.
-        (when previous-commit
-          (guard (c [(not (cancelled? c)) (report-safely c)])
-            (call-paused 'update-plugin! folder "plugin" (lambda () (build-plugin! 'update-plugin! id url folder root)))))
-        (hashtable-delete! line-failures key)
-        (refresh-roots!))
-      (unless span
-        (insertion-point 'update-plugin! (top-level-spans text)))
-      (let ([new (call-paused 'update-plugin! folder "plugin"
-                   (lambda ()
-                     (fetch! 'update-plugin! url folder commit (and (not commit) (line-clause source 'branch)))))])
-        (start-build-log! (build-log id))
-        (guard (c [#t (go-back!) (raise c)])
-          (call-paused 'update-plugin! folder "plugin" (lambda () (build-plugin! 'update-plugin! id url folder root)))
-          (check-main-module 'update-plugin! id (string-append root "/src"))
-          (check-library-names! 'update-plugin! key (list (string-append root "/src")))
-          (hashtable-delete! line-failures key)
-          (call-installing id refresh-roots!)
-          (let ([failure (hashtable-ref line-failures key #f)])
-            (when failure (raise failure))))
-        (write-install-source! id (line-git-clauses source))
-        (hashtable-delete! index-lines-read id)
-        (write-configuration-commit! 'update-plugin! line new))))
-
-  (define (uninstall! id)
-    (delete-tree (plugin-folder id))
-    (delete-tree (install-source-file id))
-    (hashtable-delete! install-sources id)
-    (hashtable-delete! index-lines-read id))
+      (let ([previous configuration-lines])
+        (set! configuration-lines (append configuration-lines (list line)))
+        (forget-origin! id)
+        (guard (c [#t (set! configuration-lines previous) (forget-origin! id) (raise c)])
+          (call-resolving 'install-plugin!
+            (lambda ()
+              (begin-operation!)
+              (walk! (list (list id)) 'configuration)
+              (let ([failure (reach-failure (list id))])
+                (when failure (raise failure)))
+              (unless (hashtable-ref origins id #f) (errorf 'install-plugin! "no source holds ~a" id))
+              (resolve-libraries!)
+              (set-roots!)
+              (let ([failure (reach-failure (list id))])
+                (when failure (raise failure)))))
+          (let* ([o (hashtable-ref origins id #f)]
+                 [written (if (and (line-clause line 'git) (not (line-clause line 'commit)))
+                              (append (list 'use-plugin id) (cddr line) `((commit ,(origin-commit o))))
+                              line)])
+            (edit-configuration!
+              (lambda (text)
+                (text-with-new-line text (top-level-spans text configuration-file*) written '(plugin source))))
+            (set! configuration-lines (append previous (list written)))))))
+    (load-module! (list (line-name line))))
 
   (define (remove-plugin! id)
-    (unless (install-id? id) (assertion-violation 'remove-plugin! "not a plugin id" id))
     (check-main-thread 'remove-plugin!)
-    (unless (or (installed-source id) (configuration-line id))
-      (assertion-violation 'remove-plugin! "not installed" id))
-    (comment-out-configuration-line! id)
-    (when (null? (plugin-modules id))
-      (uninstall! id))
-    (refresh-roots!))
+    (unless (configuration-line id)
+      (assertion-violation 'remove-plugin! "the configuration has no line for the plugin" id))
+    (edit-configuration!
+      (lambda (text)
+        (let ([span (line-span 'plugin id (top-level-spans text configuration-file*))])
+          (if span (text-commented-out text span) text))))
+    (set! configuration-lines (remp (lambda (line) (eq? (line-name line) id)) configuration-lines)))
 
-  (define (library-entry-id entry)
-    (let ([name (if (string-prefix? "." entry) (substring entry 1 (string-length entry)) entry)])
-      (string->symbol
-        (if (member (path-extension name) '("installed" "new" "old" "compare")) (path-root name) name))))
-
-  ;; A plugin is used while one of its modules is loaded; a library when
-  ;; its line was chosen at the last resolution. Installs fill folders
-  ;; while they hold the turn, and git that a cancelled install started
-  ;; may still be filling one after.
   (define (remove-unused-plugins!)
     (check-main-thread 'remove-unused-plugins!)
     (call-resolving 'remove-unused-plugins!
       (lambda ()
+        (let ([kept (append (map origin-folder (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins)))
+                            (map (lambda (id) (location-folder (hashtable-ref library-locations id #f))) (located-libraries)))]
+              [addresses (map url-key
+                           (append (map (lambda (s) (git-address (line-clause s 'git))) (filter (lambda (s) (line-clause s 'git)) (all-sources)))
+                                   (filter values (map origin-address (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins))))
+                                   (filter values (map (lambda (id) (library-line-clause (location-line (hashtable-ref library-locations id #f)) 'git))
+                                                       (located-libraries)))))]
+              [removed 0])
+          (define (entries folder)
+            (if (file-directory? folder)
+                (apply append
+                  (map (lambda (name)
+                         (let ([group (string-append folder "/" name)])
+                           (if (file-directory? group)
+                               (filter file-directory? (map (lambda (entry) (string-append group "/" entry)) (directory-list group)))
+                               '())))
+                       (directory-list folder)))
+                '()))
+          (call-off-main
+            (lambda ()
+              (for-each
+                (lambda (folder)
+                  (unless (member folder kept)
+                    (when (prune-entry! folder) (set! removed (fx+ removed 1)))))
+                (append (entries (string-append store-root "/plugins")) (entries (string-append store-root "/libraries"))))
+              (let ([repositories (string-append store-root "/repositories")])
+                (when (file-directory? repositories)
+                  (let walk ([folder repositories] [key '()])
+                    (for-each
+                      (lambda (entry)
+                        (let ([path (string-append folder "/" entry)])
+                          (cond
+                            [(and (file-directory? path) (> (string-length entry) 4)
+                                  (string=? (substring entry (- (string-length entry) 4) (string-length entry)) ".git"))
+                             (let ([k (fold-left (lambda (a b) (if (string=? a "") b (string-append a "/" b))) ""
+                                                 (append key (list (substring entry 0 (- (string-length entry) 4)))))])
+                               (unless (member k addresses)
+                                 (let ([lock (try-lock-file! (string-append path ".lock") 'exclusive)])
+                                   (when lock
+                                     (delete-tree path)
+                                     (set! removed (fx+ removed 1))
+                                     (unlock-file! lock)))))]
+                            [(file-directory? path) (walk path (append key (list entry)))])))
+                      (directory-list folder)))))
+              (let ([programs (string-append cache-root "/compiled")])
+                (when (file-directory? programs)
+                  (for-each
+                    (lambda (program)
+                      (let ([configurations (string-append programs "/" program)])
+                        (cond
+                          [(not (file-directory? configurations)) (void)]
+                          [(not (string=? program (version-part tuna-version)))
+                           (delete-tree configurations)
+                           (set! removed (fx+ removed 1))]
+                          [else
+                          (for-each
+                            (lambda (key)
+                              (let ([file (format "~a/~a/configuration" configurations key)])
+                                (when (and (file-exists? file)
+                                           (not (file-exists? (guard (c [#t ""]) (call-with-input-file file read)))))
+                                  (delete-tree (format "~a/~a" configurations key))
+                                  (set! removed (fx+ removed 1)))))
+                            (directory-list configurations))])))
+                    (directory-list programs))))))
+          removed))))
+
+  (define-record-type (update-plan make-update-plan* update-plan?)
+    (nongenerative)
+    (sealed #t)
+    (fields text new-text changes switches pinned held))
+
+  (define (short commit) (substring commit 0 (min 8 (string-length commit))))
+
+  ;; A line of the program's repository stops at the commit before the
+  ;; first that changes the program's own files, rather than not moving,
+  ;; so plugin fixes that need no newer program still come.
+  (define (bounded url current target)
+    (if (and program-commit (program-repository? url))
+        (let ([first (call-off-main (lambda () (first-commit-changing 'update store-root url program-commit target program-paths)))])
+          (if first
+              (let ([before (call-off-main (lambda () (repository-commit store-root url (string-append first "^"))))])
+                (values (if (and current before (call-off-main (lambda () (commit-contains? store-root url before current))))
+                            current
+                            before)
+                        #t))
+              (values target #f)))
+        (values target #f)))
+
+  (define (newest! who url branch)
+    (repository-revision! who url #f branch))
+
+  (define (current-lines text)
+    (let ([forms (text-forms text)])
+      (values (first-lines forms source-line? line-name 'source)
+              (first-lines forms plugin-line? line-name 'use-plugin))))
+
+  ;; A line whose commit the source's new commit contains follows the
+  ;; source again; the line itself stays, since init.ss keeps no mark of
+  ;; who wrote it.
+  (define (rejoin edits sources lines source-name new-commit)
+    (let ([s (find (lambda (s) (eq? (line-name s) source-name)) sources)])
+      (if (not (and s (line-clause s 'git)))
+          edits
+          (let ([url (git-address (line-clause s 'git))])
+            (fold-left
+              (lambda (edits line)
+                (let ([own (edited-commit edits line)])
+                  (if (and own (not (line-pinned? line))
+                           (not (line-clause line 'git)) (not (line-clause line 'local))
+                           (eq? (line-origin-source line sources) source-name)
+                           (let ([full (call-off-main (lambda () (repository-commit store-root url own)))])
+                             (and full (call-off-main (lambda () (commit-contains? store-root url full new-commit))))))
+                      (cons (list 'plugin (line-name line) 'commit #f) edits)
+                      edits)))
+              edits lines)))))
+
+  (define (edited-commit edits line)
+    (let ([edit (find (lambda (e) (and (eq? (car e) 'plugin) (eq? (cadr e) (line-name line)) (eq? (caddr e) 'commit))) edits)])
+      (if edit (cadddr edit) (line-clause line 'commit))))
+
+  (define (line-origin-source line sources)
+    (or (line-clause line 'source)
+        (let ([o (hashtable-ref origins (line-name line) #f)])
+          (and (origin? o) (origin-source o)))
+        (let ([s (find (lambda (s) (guard (c [#t #f]) (memq (line-name line) (source-names s)))) sources)])
+          (and s (line-name s)))))
+
+  (define (apply-edits text edits)
+    (fold-left
+      (lambda (text edit)
+        (let* ([kind (car edit)] [name (cadr edit)] [spans (top-level-spans text configuration-file*)]
+               [span (line-span kind name spans)])
+          (case (caddr edit)
+            [(commit)
+             (cond
+               [span (text-with-clause text span 'commit (cadddr edit))]
+               [(cadddr edit) (text-with-new-line text spans `(use-plugin ,name (commit ,(cadddr edit))) '(plugin source))]
+               [else text])]
+            [(pin)
+             (let ([text (if span text (text-with-new-line text spans `(use-plugin ,name) '(plugin source)))])
+               (text-with-pin text (line-span kind name (top-level-spans text configuration-file*))))]
+            [else text])))
+      text (reverse edits)))
+
+  (define-record-type source-switch
+    (nongenerative)
+    (sealed #t)
+    (fields name from to))
+
+  (define (switches sources edits)
+    (let ([commit-of (lambda (s)
+                       (let ([edit (find (lambda (e) (and (eq? (car e) 'source) (eq? (cadr e) (line-name s)))) edits)])
+                         (if edit (cadddr edit) (guard (c [#t #f]) (source-commit! s)))))])
+      (filter values
+        (map (lambda (o)
+               (and (origin-source o)
+                    (let ([line (plugin-line (origin-name o))])
+                      (not (and line (or (line-clause line 'source) (line-clause line 'git) (line-clause line 'local)))))
+                    (let ([first (find (lambda (s)
+                                         (if (line-clause s 'local)
+                                             (holds-locally? (format "~a/plugins/~a" (local-folder (line-clause s 'local)) (origin-name o)) (origin-name o))
+                                             (let ([commit (commit-of s)])
+                                               (and commit
+                                                    (assq (origin-name o)
+                                                          (source-listing (git-address (line-clause s 'git)) commit))))))
+                                       sources)])
+                      (and first (not (eq? (line-name first) (origin-source o)))
+                           (make-source-switch (origin-name o) (origin-source o) (line-name first))))))
+             (reached-origins)))))
+
+  (define (plan-of who text edits pinned held)
+    (let-values ([(sources lines) (current-lines text)])
+      (make-update-plan* text (apply-edits text edits)
+        (map (lambda (e)
+               (cond
+                 [(eq? (caddr e) 'pin) (format "~a ~a: pinned" (car e) (cadr e))]
+                 [(cadddr e) (format "~a ~a: ~a" (car e) (cadr e) (short (cadddr e)))]
+                 [else (format "~a ~a: follows its source again" (car e) (cadr e))]))
+             (reverse edits))
+        (switches sources edits)
+        pinned held)))
+
+  ;; install.sh builds a program, then has it move every line of the
+  ;; program's own repository to the program's commit, pinned or not, so
+  ;; the program and its plugins match.
+  (define (program-target who url)
+    (and program-commit
+         (call-off-main
+           (lambda ()
+             (unless (or (and (repository-present? store-root url) (repository-commit store-root url program-commit))
+                         (hashtable-contains? fetched url))
+               (update-repository! who store-root url (repository-present? store-root url) void)
+               (hashtable-set! fetched url #t))
+             (repository-commit store-root url program-commit)))))
+
+  (define (plan-moves who text move-program? only)
+    (begin-operation!)
+    (let-values ([(sources lines) (current-lines text)])
+      (let loop ([sources* sources] [edits '()] [pinned '()] [held '()])
+        (if (pair? sources*)
+            (let* ([s (car sources*)] [name (line-name s)]
+                   [move (and move-program? (line-clause s 'git) (program-target who (git-address (line-clause s 'git))))])
+              (cond
+                [(or (line-clause s 'local) (and only (not (memq name only)))) (loop (cdr sources*) edits pinned held)]
+                [(and (line-pinned? s) (not move)) (loop (cdr sources*) edits (cons name pinned) held)]
+                [else
+                 (let* ([url (git-address (line-clause s 'git))]
+                        [current (and (line-clause s 'commit) (repository-revision! who url (line-clause s 'commit) #f))])
+                   (let-values ([(target held?) (if move
+                                                    (values move #f)
+                                                    (bounded url current (newest! who url (line-clause s 'branch))))])
+                     (let ([edits (if (and current (string=? target current))
+                                      edits
+                                      (rejoin (cons (list 'source name 'commit target) edits) sources lines name target))])
+                       (loop (cdr sources*) edits pinned (if held? (cons name held) held)))))]))
+            (values sources lines edits pinned held)))))
+
+  (define (make-update-all-plan move-program?)
+    (check-main-thread 'plugins:plan-update-all)
+    (let ([text (configuration-text)])
+      (let-values ([(sources lines edits pinned held) (plan-moves 'plugins:update-all text move-program? #f)])
+        (let loop ([lines* lines] [edits edits] [pinned pinned] [held held])
+          (if (null? lines*)
+              (plan-of 'plugins:update-all text edits (reverse pinned) (reverse held))
+              (let ([line (car lines*)])
+                (cond
+                  [(line-clause line 'local) (loop (cdr lines*) edits pinned held)]
+                  [(and move-program? (line-clause line 'git) (program-target 'plugins:update-all (git-address (line-clause line 'git))))
+                   => (lambda (target)
+                        (loop (cdr lines*)
+                              (if (equal? target (line-clause line 'commit)) edits (cons (list 'plugin (line-name line) 'commit target) edits))
+                              pinned held))]
+                  [(line-pinned? line) (loop (cdr lines*) edits (cons (line-name line) pinned) held)]
+                  [(line-clause line 'git)
+                   (let* ([url (git-address (line-clause line 'git))]
+                          [current (and (line-clause line 'commit) (repository-revision! 'plugins:update-all url (line-clause line 'commit) #f))])
+                     (let-values ([(target held?) (bounded url current (newest! 'plugins:update-all url (line-clause line 'branch)))])
+                       (loop (cdr lines*)
+                             (if (and current (string=? current target)) edits (cons (list 'plugin (line-name line) 'commit target) edits))
+                             pinned (if held? (cons (line-name line) held) held))))]
+                  [(and (edited-commit edits line) (line-origin-source line sources))
+                   => (lambda (source-name)
+                        (let ([s (find (lambda (s) (eq? (line-name s) source-name)) sources)])
+                          (if (and s (line-clause s 'git))
+                              (let* ([url (git-address (line-clause s 'git))]
+                                     [current (repository-revision! 'plugins:update-all url (edited-commit edits line) #f)])
+                                (let-values ([(target held?) (bounded url current (newest! 'plugins:update-all url (line-clause s 'branch)))])
+                                  (loop (cdr lines*)
+                                        (let ([edits (if (string=? current target) edits (cons (list 'plugin (line-name line) 'commit target) edits))]
+                                              [source-now (let ([e (find (lambda (e) (and (eq? (car e) 'source) (eq? (cadr e) source-name))) edits)])
+                                                            (if e (cadddr e) (source-commit! s)))])
+                                          (if (call-off-main (lambda () (commit-contains? store-root url target source-now)))
+                                              (cons (list 'plugin (line-name line) 'commit #f) edits)
+                                              edits))
+                                        pinned (if held? (cons (line-name line) held) held))))
+                              (loop (cdr lines*) edits pinned held))))]
+                  [else (loop (cdr lines*) edits pinned held)])))))))
+
+  (define (make-source-update-plan name)
+    (check-main-thread 'plugins:plan-update-source)
+    (let ([text (configuration-text)])
+      (let-values ([(sources lines) (current-lines text)])
+        (let ([s (or (find (lambda (s) (eq? (line-name s) name)) sources) (errorf 'plugins:update "no source is named ~a" name))])
+          (when (line-clause s 'local) (errorf 'plugins:update "source ~a is a local folder, which is never updated" name))
+          (when (line-pinned? s) (errorf 'plugins:update "source ~a is pinned; delete its (pin) to update it" name))
+          (let-values ([(sources lines edits pinned held) (plan-moves 'plugins:update text #f (list name))])
+            (plan-of 'plugins:update text edits '() held))))))
+
+  (define (make-plugin-update-plan name)
+    (check-main-thread 'plugins:plan-update)
+    (begin-operation!)
+    (let* ([text (configuration-text)] [line (let-values ([(sources lines) (current-lines text)]) (find (lambda (l) (eq? (line-name l) name)) lines))]
+           [o (hashtable-ref origins name #f)])
+      (unless (origin? o) (errorf 'plugins:update "~a is not loaded" name))
+      (when (and line (line-pinned? line)) (errorf 'plugins:update "~a is pinned; delete its (pin) to update it" name))
+      (case (origin-kind o)
+        [(local shipped) (errorf 'plugins:update "~a is not from a git repository, so it is never updated" name)]
+        [else
+         (let* ([url (origin-address o)]
+                [branch (if (origin-source o)
+                            (let ([s (find-source (origin-source o))]) (and s (line-clause s 'branch)))
+                            (line-clause line 'branch))])
+           (let-values ([(target held?) (bounded url (origin-commit o) (newest! 'plugins:update url branch))])
+             (plan-of 'plugins:update text
+               (if (string=? target (origin-commit o)) '() (list (list 'plugin name 'commit target)))
+               '() (if held? (list name) '()))))])))
+
+  (define (make-go-back-plan name commit)
+    (check-main-thread 'plugins:plan-go-back)
+    (begin-operation!)
+    (let ([o (hashtable-ref origins name #f)] [text (configuration-text)])
+      (unless (and (origin? o) (eq? (origin-kind o) 'git)) (errorf 'plugins:go-back "~a does not come from a git repository" name))
+      (let ([full (repository-revision! 'plugins:go-back (origin-address o) commit #f)])
+        (plan-of 'plugins:go-back text
+          (list (list 'plugin name 'pin #t) (list 'plugin name 'commit full))
+          '() '()))))
+
+  (define (check-folder) (format "~a/check/~a" cache-root (path-key configuration-file*)))
+
+  ;; A Tuna of its own walks the new configuration and compiles every
+  ;; module it reaches without running one, so no plugin starts a server
+  ;; or a process; it shares the store and keeps a compiled folder of its
+  ;; own. lib/ is linked beside the copy, so its imports find the user's
+  ;; modules.
+  (define (check-plan! p)
+    (let* ([folder (check-folder)] [copy (string-append folder "/init.ss")] [lib (string-append folder "/lib")])
+      (make-folders! folder)
+      (write-file-atomically! copy (update-plan-new-text p))
+      (unless (file-exists? lib #f)
+        (when (file-directory? lib-root)
+          (let-values ([(status output) (run-program "ln" (list "-s" lib-root lib))]) (void))))
+      (let-values ([(status output)
+                    (call-off-main
+                      (lambda ()
+                        (run-program "env"
+                          (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root)
+                                program "--install" (string-append "--config=" copy)))))])
+        (unless (eqv? status 0)
+          (errorf 'plugins:check "the new configuration does not compile: ~a" (failure-lines output))))))
+
+  (define (failure-lines output)
+    (let loop ([p (open-string-input-port output)] [kept '()])
+      (let ([line (get-line p)])
+        (if (eof-object? line)
+            (if (null? kept) output (fold-left (lambda (a b) (string-append b "; " a)) (car kept) (cdr kept)))
+            (loop p (if (string=? line "") kept (cons line kept)))))))
+
+  (define (apply-plan! p)
+    (edit-configuration!
+      (lambda (text)
+        (unless (string=? text (update-plan-text p))
+          (errorf 'plugins:update "init.ss changed since the update was planned; run it again"))
+        (update-plan-new-text p))))
+
+  ;;; tuna --install
+
+  ;; Each module the configuration reaches is compiled, and its
+  ;; compile-time code run, but no body runs.
+  (define (compile-module name)
+    (call-with-library-lock
+      (lambda ()
+        (parameterize ([generate-inspector-information #f])
+          (eval `(let () (import (only ,name)) #f) (scheme-environment))))))
+
+  ;; Every name the configuration imports is compiled, file or no file,
+  ;; so an import nothing provides fails here as it would at start. A test
+  ;; file's imports may be modules the test writes, so only those found
+  ;; are.
+  (define (install-everything! files)
+    (let ([file-names (apply append (map (lambda (file) (apply append (map form-imports (text-forms (read-text-file file))))) files))])
+      (read-configuration! file-names)
+      (for-each build-local! (reached-origins))
+      (let ([failed #f])
         (for-each
-          (lambda (id)
-            (unless (or (configuration-line id)
-                        (hashtable-contains? installing id)
-                        (fetching? (plugin-folder id))
-                        (pair? (loaded-modules-under (install-root id (installed-source id)))))
-              (uninstall! id)))
-          (installed-plugins))
-        (when (file-directory? libraries-root)
+          (lambda (name)
+            (let ([failure (plugin-failure name)])
+              (when failure
+                (set! failed #t)
+                (printf "plugin ~a cannot be installed: ~a\n" name (failure-text failure)))))
+          reached-order)
+        (let ([modules (fold-left
+                         (lambda (kept name) (if (member name kept) kept (append kept (list name))))
+                         '()
+                         (append (map (lambda (id) (list id)) (append fixed-ids '(test-runner)))
+                                 (filter (lambda (name) (not (memq (car name) chez-parts)))
+                                         (apply append (map form-imports configuration-forms)))
+                                 (filter (lambda (name)
+                                           (and (not (memq (car name) chez-parts))
+                                                (let ([source (module-file-of name)]) (and source (tuna-file? source)))))
+                                         (vector->list (hashtable-keys visited)))
+                                 (if test-run? (test-library-names) '())))])
           (for-each
-            (lambda (entry)
-              (let* ([id (library-entry-id entry)]
-                     [location (hashtable-ref library-locations id #f)])
-                (unless (or (fetching? (library-folder libraries-root id))
-                            (fetching? (compare-folder id))
-                            (and (not (string-prefix? "." entry))
-                                 location
-                                 (string=? (location-folder location) (library-folder libraries-root id))))
-                  (delete-tree (string-append libraries-root "/" entry)))))
-            (directory-list libraries-root)))
-        (resolve-roots!)))))
+            (lambda (name)
+              (unless (reach-failure name)
+                (guard (c [(not (cancelled? c))
+                           (set! failed #t)
+                           (printf "module ~s does not compile: ~a\n" name (failure-text c))])
+                  (compile-module name))))
+            modules))
+        (flush-output-port (current-output-port))
+        (not failed)))))
 
 (import (rename %manager (configuration-file %configuration-file)))
 
@@ -1322,74 +1575,145 @@
     (let ([digits (string-downcase (number->string hash 16))])
       (string-append (make-string (fx- 16 (string-length digits)) #\0) digits))))
 
-(define (%start! program home configuration data cache install?)
+;; store and compiled, when given, replace the folders made from data and
+;; cache, so that test runs share one store and one compiled folder.
+(define (start! program home configuration data cache store compiled test?)
   (set! %data-folder data)
-  (let ([tuna (path-parent program)])
-    (start-plugins! program home configuration (string-append (path-parent configuration) "/lib")
-      (normal-path (string-append tuna "/plugins"))
-      (string-append data "/plugins")
-      (string-append tuna "/libraries")
-      (string-append data "/libraries")
-      cache
-      install?)))
+  (start-plugins! program home configuration data cache store compiled test?))
 
-(define (start! program home configuration data cache)
-  (%start! program home configuration data cache #f))
+;; A Tuna that reads no configuration, as tuna --remote, still finds the
+;; plugins the names given reach through the configuration's sources.
+(define (reach! names)
+  (unless (and (list? names) (for-all (lambda (name) (and (list? name) (for-all symbol? name))) names))
+    (assertion-violation 'plugins:reach! "not a list of module names" names))
+  (read-configuration! names))
 
-;; Only the Tuna that installs writes the install's libraries, since other
-;; Tunas run from them.
-(define (start-install! program home configuration data cache)
-  (%start! program home configuration data cache #t))
-
-(define (installed) (installed-plugins))
-
-;; A Tuna that reads no configuration, as tuna --remote, still imports the
-;; libraries Tuna's own plugins name.
-(define (resolve-libraries!) (refresh-roots!))
-
-(define (%left-out-cause plugin)
-  (let ([library (unavailable-library-of plugin)])
-    (if library
-        (format "it needs library ~a" library)
-        (build-failure-of plugin))))
-
-;; A library or build that fails leaves out only the plugins that need
-;; it, so it is told on standard output rather than reported: a report
-;; fails make exe, which must succeed without, say, the terminal's tools.
-(define (install-all!)
-  (for-each
-    (lambda (failure)
-      (printf "library ~a could not be installed: ~a\n" (car failure) (failure-text (cdr failure))))
-    (install-own-libraries!))
-  (let-values ([(left-out kept)
-                (partition (lambda (id) (reached-left-out (list id))) (own-plugin-ids))])
-    (for-each
-      (lambda (id)
-        (printf "plugin ~a is left out: ~a\n" id (%left-out-cause (reached-left-out (list id)))))
-      left-out)
-    (flush-output-port (current-output-port))
-    (let ([loaded? #t])
-      (call-as-owner '(install)
-        (lambda ()
-          (for-each
-            (lambda (name)
-              (let ([form `(import ,name)])
-                (unless (eq? (call-reporting form (lambda () (%evaluate form) #t) void) #t)
-                  (set! loaded? #f))))
-            (append (map list kept) (test-library-names)))))
-      loaded?)))
+(define (install-all! files)
+  (unless (and (list? files) (for-all string? files))
+    (assertion-violation 'plugins:install-all! "not a list of strings" files))
+  (call-as-owner '(install) (lambda () (install-everything! files))))
 
 (define (configuration-owner)
   (or %configuration (assertion-violation 'plugins:configuration-owner "the configuration has not been read")))
-(define (commit id) (plugin-commit id))
-(define (install! line) (install-plugin! line))
-(define update!
-  (case-lambda
-    [(id) (update-plugin! id)]
-    [(id commit) (update-plugin! id commit)]))
-(define (remove! id) (remove-plugin! id))
-(define (remove-unused!) (remove-unused-plugins!))
+
+(define (installed) (reached-plugins))
+
+(define (store) (store-folder))
+
+(define (compiled-folder configuration)
+  (unless (string? configuration) (assertion-violation 'plugins:compiled-folder "not a string" configuration))
+  (compiled-folder-of configuration))
+
+(define (commit id)
+  (unless (symbol? id) (assertion-violation 'plugins:commit "not a plugin name" id))
+  (plugin-commit id))
+
 (define (module-source name) (module-plugin-source name))
+
+(define (install! name-or-line)
+  (let ([line (if (symbol? name-or-line) `(use-plugin ,name-or-line) name-or-line)])
+    (unless (plugin-line? line) (assertion-violation 'plugins:install! "not a plugin name or a use-plugin line" name-or-line))
+    (install-plugin! line)))
+
+(define (remove! id)
+  (unless (symbol? id) (assertion-violation 'plugins:remove! "not a plugin name" id))
+  (remove-plugin! id))
+
+(define (remove-unused!) (remove-unused-plugins!))
+
+(define (available) (available-plugins))
+
+(define (sources) (source-names-in-order))
+
+(define (entries) (plugin-entries))
+
+(define (entry? x) (plugin-entry? x))
+
+(define (entry-name e)
+  (unless (plugin-entry? e) (assertion-violation 'plugins:entry-name "not an entry" e))
+  (plugin-entry-name e))
+
+(define (entry-source e)
+  (unless (plugin-entry? e) (assertion-violation 'plugins:entry-source "not an entry" e))
+  (plugin-entry-source e))
+
+(define (entry-commit e)
+  (unless (plugin-entry? e) (assertion-violation 'plugins:entry-commit "not an entry" e))
+  (plugin-entry-commit e))
+
+(define (entry-reason e)
+  (unless (plugin-entry? e) (assertion-violation 'plugins:entry-reason "not an entry" e))
+  (plugin-entry-reason e))
+
+(define (entry-also-in e)
+  (unless (plugin-entry? e) (assertion-violation 'plugins:entry-also-in "not an entry" e))
+  (plugin-entry-also-in e))
+
+(define (history id)
+  (unless (symbol? id) (assertion-violation 'plugins:history "not a plugin name" id))
+  (plugin-history id))
+
+(define (plan-update-all) (make-update-all-plan #f))
+
+(define (plan-update name)
+  (unless (symbol? name) (assertion-violation 'plugins:plan-update "not a name" name))
+  (make-plugin-update-plan name))
+
+(define (plan-update-source name)
+  (unless (symbol? name) (assertion-violation 'plugins:plan-update-source "not a name" name))
+  (make-source-update-plan name))
+
+(define (plan-go-back name commit)
+  (unless (symbol? name) (assertion-violation 'plugins:plan-go-back "not a name" name))
+  (unless (string? commit) (assertion-violation 'plugins:plan-go-back "not a commit" commit))
+  (make-go-back-plan name commit))
+
+(define (plan? x) (update-plan? x))
+
+(define (plan-changes plan) (update-plan-changes plan))
+
+(define (plan-switches plan) (update-plan-switches plan))
+
+(define (switch? x) (source-switch? x))
+
+(define (switch-name s)
+  (unless (source-switch? s) (assertion-violation 'plugins:switch-name "not a switch" s))
+  (source-switch-name s))
+
+(define (switch-from s)
+  (unless (source-switch? s) (assertion-violation 'plugins:switch-from "not a switch" s))
+  (source-switch-from s))
+
+(define (switch-to s)
+  (unless (source-switch? s) (assertion-violation 'plugins:switch-to "not a switch" s))
+  (source-switch-to s))
+
+(define (plan-pinned plan) (update-plan-pinned plan))
+
+(define (plan-held plan) (update-plan-held plan))
+
+(define (check! plan)
+  (unless (update-plan? plan) (assertion-violation 'plugins:check! "not a plan" plan))
+  (check-plan! plan))
+
+(define (write-plan! plan)
+  (unless (update-plan? plan) (assertion-violation 'plugins:write-plan! "not a plan" plan))
+  (apply-plan! plan))
+
+(define (update-all!)
+  (call-as-owner '(install)
+    (lambda ()
+      (read-configuration! '())
+      (let ([plan (make-update-all-plan #t)])
+        (for-each (lambda (change) (printf "~a\n" change)) (update-plan-changes plan))
+        (for-each (lambda (s) (printf "~a comes from ~a, not ~a\n" (source-switch-name s) (source-switch-to s) (source-switch-from s)))
+                  (update-plan-switches plan))
+        (for-each (lambda (name) (printf "~a is pinned, so it was left\n" name)) (update-plan-pinned plan))
+        (for-each (lambda (name) (printf "~a needs a newer Tuna: run install.sh\n" name)) (update-plan-held plan))
+        (flush-output-port (current-output-port))
+        (check-plan! plan)
+        (apply-plan! plan)
+        #t))))
 
 ;;; Evaluating top-level forms
 
@@ -1412,27 +1736,18 @@
     (and source (tuna-file? source)
          (not (and (member name (library-list)) (not (library-object-filename name)))))))
 
+;; Imports are read from source, so a form that would load a plugin that
+;; cannot be installed fails before anything loads, naming the plugin and
+;; why.
 (define (%evaluate form)
-  (%check-left-out (%top-level-imports form))
-  (for-each load-module! (filter %tuna-module? (%top-level-imports form)))
-  (parameterize ([generate-inspector-information #f])
-    (eval form (interaction-environment))))
+  (let ([names (%top-level-imports form)])
+    (reach-names! names 'repl)
+    (for-each (lambda (name) (let ([failure (reach-failure name)]) (when failure (raise failure)))) names)
+    (for-each load-module! (filter %tuna-module? names))
+    (parameterize ([generate-inspector-information #f])
+      (eval form (interaction-environment)))))
 
 (define %configuration #f)
-
-(define-condition-type &left-out &error %make-left-out left-out?
-  (plugin left-out-plugin) (library left-out-library))
-
-(define (%check-left-out names)
-  (for-each
-    (lambda (name)
-      (let ([plugin (reached-left-out name)])
-        (when plugin
-          (raise
-            (condition (%make-left-out plugin (unavailable-library-of plugin)) (make-who-condition 'import)
-              (make-message-condition
-                (format "plugin ~a is left out of Tuna's install: ~a" plugin (%left-out-cause plugin))))))))
-    names))
 
 ;; A line is data that eval-form reads from a top-level form, so a line
 ;; the expander meets is a mistake to name.
@@ -1441,29 +1756,24 @@
     (eval '(define-syntax use-plugin
              (lambda (x)
                (syntax-violation 'use-plugin
-                 "expected an id and clauses (git url), (commit hex), (branch name), (dir path) or (local folder), then (config form ...) only in a top-level line"
+                 "expected a name and clauses (git url) with (dir path), (branch name), (commit hex) and (pin), (local folder) with (dir path), or (source name), (commit hex) and (pin), then (config form ...) only in a top-level line"
                  x)))
-          (interaction-environment))
-    (eval '(define-syntax plugin
-             (lambda (x)
-               (syntax-violation 'plugin "a plugin line outside an index's main module" x)))
           (interaction-environment))
     (values)))
 
 (define (eval-form form)
   (let ([datum (%unwrap form)])
     ;; The configuration's file was read as data before it ran; a line
-    ;; evaluated as the configuration's from elsewhere is read here.
-    (if (equal? (current-owner) %configuration)
-        (when (and (plugin-line? datum) (not (configuration-line (line-id datum))))
-          (read-configuration-line! datum))
-        (read-repl-line! datum))
+    ;; evaluated as the configuration's from elsewhere, or at the REPL, is
+    ;; read here.
+    (unless (and (equal? (current-owner) %configuration)
+                 (or (and (plugin-line? datum) (configuration-line (cadr datum))) (source-line? datum) (library-line? datum)))
+      (read-repl-form! datum))
     (raise-line-failure datum)
     (cond
-      [(library-line? datum) (void)]
+      [(or (library-line? datum) (source-line? datum)) (void)]
       [(plugin-line? datum)
-       (unless (index-module? (list (line-id datum)))
-         (%evaluate `(import (,(line-id datum)))))
+       (%evaluate `(import (,(cadr datum))))
        (let ([config (assq 'config (cddr datum))])
          (when config
            (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
@@ -1477,6 +1787,8 @@
        (errorf 'library "a library line goes at the top level of the configuration or the REPL")]
       [(plugin-line? datum)
        (errorf 'use-plugin "a use-plugin line goes at the top level of the configuration or the REPL")]
+      [(source-line? datum)
+       (errorf 'source "a source line goes at the top level of the configuration or the REPL")]
       [else (eval-form form)])))
 
 ;; A raise at run time carries no form, so the report of one from a form
@@ -1528,16 +1840,19 @@
   "Called once the configuration has been evaluated."
   (void))
 
-;; A read error ends the configuration: after it, where the next form
-;; starts is unknown. Read again, as when the user evaluates the file, the
-;; configuration adds to what it did before, as Emacs's eval-buffer does.
+;; Every form is read as data first, so every plugin the configuration
+;; reaches is installed and every library chosen before the first form
+;; runs. A read error ends the configuration: after it, where the next
+;; form starts is unknown. Read again, as when the user evaluates the
+;; file, the configuration adds to what it did before, as Emacs's
+;; eval-buffer does.
 (define (load-configuration!)
   (set! %configuration '(init))
   (call-as-owner %configuration
     (lambda ()
       (call-reporting #f
         (lambda ()
-          (read-configuration-lines!)
+          (read-configuration! '())
           (let ([file (%configuration-file)])
             (when (file-exists? file)
               (%read-annotated-forms file

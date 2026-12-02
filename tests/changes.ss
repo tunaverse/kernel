@@ -5,15 +5,18 @@
     (unless (file-directory? folder) (make (path-parent folder)) (mkdir folder)))
   (call-with-output-file path (lambda (p) (put-string p text)) 'replace))
 
+(define (at-repl form) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form form))))
+
+;; A source's plugins load only when imported.
 (define (install-local! name text)
-  (let ([folder (format "~a/plugins/~a" (getenv "HOME") name)])
-    (write-file! (format "~a/src/~a.sls" folder name) text)
-    (plugins:install! `(use-plugin ,(string->symbol name) (local ,folder)))))
+  (write-file! (format "~a/mine/plugins/~a/src/~a.sls" (getenv "HOME") name name) text))
 
 (install-local! "spell"
   "#!tuna\n(define (language) \"en\")\n(define (dictionary-path) (string-append \"/usr/share/dict/\" (language)))\n")
-(install-local! "prog" "#!tuna\n(import (spell))\n(override-set! spell:language (lambda () \"prog\"))\n")
-(install-local! "prog2" "#!tuna\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"prog2\"))\n")
+(install-local! "proofing" "#!tuna\n(import (spell))\n(override-set! spell:language (lambda () \"proofing\"))\n")
+(install-local! "proofing2" "#!tuna\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"proofing2\"))\n")
+
+(at-repl `(source mine (local ,(string-append (getenv "HOME") "/mine"))))
 
 (import (spell) (saver))
 
@@ -40,9 +43,9 @@
 
 (test "a module's override is its own, and a module loaded later replaces it"
   (import (groucho words))
-  (load-module! '(prog))
-  (check-equal? "prog" (spell:language))
-  (check-equal? '(((prog) override) ((spell) define)) (changes-of spell:language)))
+  (at-repl '(import (proofing)))
+  (check-equal? "proofing" (spell:language))
+  (check-equal? '(((proofing) override) ((spell) define)) (changes-of spell:language)))
 
 (test "advice wraps the definition in effect, the newest outermost, and changes are listed newest first"
   (define (bracket save! path) (string-append "[" (save! path) "]"))
@@ -74,9 +77,9 @@
   (check-equal? "assigned" (spell:language)))
 
 (test "a plugin loaded later overrides with its own"
-  (load-module! '(prog2))
-  (check-equal? "prog2" (spell:language))
-  (check-equal? '((prog2) (spell)) (map car (changes-of spell:language))))
+  (at-repl '(import (proofing2)))
+  (check-equal? "proofing2" (spell:language))
+  (check-equal? '((proofing2) (spell)) (map car (changes-of spell:language))))
 
 (test "changeable? tells a changeable procedure from any other value"
   (check-equal? '(#t #t #f #f #f) (map changeable? (list spell:language report car (lambda () 1) 'spell:language))))

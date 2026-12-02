@@ -7,10 +7,10 @@ case $tuna in
 esac
 bin=$(dirname "$tuna")
 
-# tuna --install builds and loads each plugin once, so a plugin that fails
-# to compile, or compiles with a warning, fails the build. The objects it
-# leaves are kept for tests, which would otherwise compile the same
-# plugins in every home.
+# tuna --install compiles each plugin the program carries, so one that
+# fails to compile, or compiles with a warning, fails the build. The
+# objects it leaves are kept for tests, which would otherwise compile the
+# same plugins in every home.
 home=$(mktemp -d "${TMPDIR:-/tmp}/tuna-build-plugins.XXXXXX")
 trap 'rm -rf "$home"' EXIT
 status=0

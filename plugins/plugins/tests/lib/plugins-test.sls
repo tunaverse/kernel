@@ -6,6 +6,14 @@
 
 (define (configuration-path) (home-path ".config" "tuna" "init.ss"))
 
+(define (pause nanoseconds)
+  (suspend
+    (lambda (resume)
+      (fork-task
+        (lambda (restore)
+          (sleep (make-time 'time-duration nanoseconds 0))
+          (resume void))))))
+
 ;; Chez finds a module stale when its source is newer than its object, and
 ;; file times step with the kernel's clock tick, 1 to 10 ms, so a rewrite
 ;; in the tick of the last compile would look unchanged.
@@ -39,7 +47,19 @@
 
 (define (write-lib-module! name forms) (write-module! (home-path ".config" "tuna" "lib") name forms))
 
-(define (write-configuration! forms) (write-file! (configuration-path) (forms-text forms)))
+;; The test run's source gives the plugins a configuration's imports
+;; reach, wherever it stands, so it goes after the forms and their line
+;; numbers stay.
+(define %run-sources
+  (let ([file (configuration-path)])
+    (if (file-exists? file)
+        (filter (lambda (form) (and (pair? form) (eq? (car form) 'source)))
+                (call-with-input-file file (lambda (p) (let loop () (let ([x (read p)]) (if (eof-object? x) '() (cons x (loop))))))))
+        '())))
+
+(define (run-sources) %run-sources)
+
+(define (write-configuration! forms) (write-file! (configuration-path) (forms-text (append forms %run-sources))))
 
 (define (load-configuration! forms)
   (write-configuration! forms)
@@ -142,3 +162,116 @@
         (substring s 0 end))))
 
 (define (short commit) (substring commit 0 7))
+;;; Scenarios: a Tuna of its own, in a home of its own
+
+(define (scenario name)
+  (let ([home (home-path "scenarios" name)])
+    (write-file! (string-append home "/tmp/.keep") "")
+    home))
+
+(define (scenario-file home . parts)
+  (apply string-append home (map (lambda (part) (string-append "/" part)) parts)))
+
+(define (scenario-init home) (scenario-file home ".config" "tuna" "init.ss"))
+
+(define (write-scenario-init! home forms) (write-file! (scenario-init home) (forms-text forms)))
+
+(define (scenario-forms home)
+  (let ([file (scenario-init home)])
+    (if (file-exists? file)
+        (call-with-input-file file (lambda (p) (let loop () (let ([x (read p)]) (if (eof-object? x) '() (cons x (loop)))))))
+        '())))
+
+(define (scenario-environment home store extra)
+  `(("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
+    ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f)
+    ("TUNA_STORE" . ,(if (eq? store 'shared) (getenv "TUNA_STORE") store)) ("TUNA_COMPILED" . #f) ("TUNA_TESTS" . #f)
+    ,@extra))
+
+(define (scenario-command home arguments store extra)
+  (let ([environment (scenario-environment home store extra)])
+    (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} timeout 100 ~a~{ ~a~} </dev/null >~a 2>~a"
+      (shell-quote home)
+      (map car (filter (lambda (entry) (not (cdr entry))) environment))
+      (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
+      (shell-quote (car (command-line))) (map shell-quote arguments)
+      (shell-quote (string-append home "/tmp/output")) (shell-quote (string-append home "/tmp/errors")))))
+
+;; The plugin manager is under test, so this module loads no plugin to
+;; run the program.
+(define run-scenario
+  (case-lambda
+    [(home arguments) (run-scenario home arguments #f)]
+    [(home arguments store) (run-scenario home arguments store '())]
+    [(home arguments store extra)
+     (let ([status (system (scenario-command home arguments store extra))])
+       (values status (%text-of (string-append home "/tmp/output")) (%text-of (string-append home "/tmp/errors"))))]))
+
+(define run-scenarios-at-once
+  (case-lambda
+    [(homes store) (run-scenarios-at-once homes store '())]
+    [(homes store extra)
+     (system (format "~{(~a) & ~}wait" (map (lambda (home) (scenario-command home '() store extra)) homes)))
+     (map (lambda (home) (%text-of (string-append home "/tmp/errors"))) homes)]))
+
+;; Starts Tuna in the home without waiting for it.
+(define (start-scenario-in-background home store)
+  (system (format "(~a) &" (scenario-command home '() store '()))))
+
+(define (%text-of path)
+  (let ([text (if (file-exists? path) (read-file path) "")])
+    (if (eof-object? text) "" text)))
+
+;; A configuration's forms, then forms that write what they find to the
+;; home's result file, then an exit; the Tuna's status, its result and
+;; its standard error.
+(define start-scenario
+  (case-lambda
+    [(home forms results) (start-scenario home forms results #f)]
+    [(home forms results store) (%start-scenario home forms results store '())]
+    [(home forms results store extra) (%start-scenario home forms results store extra)]))
+
+(define (%start-scenario home forms results store extra)
+  (let ([result (scenario-file home "result")])
+    (when (file-exists? result) (delete-file result))
+    (write-scenario-init! home
+      (append forms
+        `((call-with-output-file ,result (lambda (p) (write (list ,@results) p)) 'replace)
+          (exit))))
+    (let-values ([(status output errors) (run-scenario home '() store extra)])
+      (values status
+              (and (file-exists? result) (call-with-input-file result read))
+              errors))))
+
+(define (store-path home . parts)
+  (apply scenario-file home ".local" "share" "tuna" "store" parts))
+
+(define (folders-in path)
+  (if (file-directory? path)
+      (sort string<? (filter (lambda (entry) (file-directory? (string-append path "/" entry))) (directory-list path)))
+      '()))
+
+(define (plugin-file name forms)
+  (cons (format "plugins/~a/src/~a.sls" name name) (module-text forms)))
+
+(define (contains? text part)
+  (let ([n (string-length text)] [m (string-length part)])
+    (let loop ([i 0])
+      (and (<= (+ i m) n)
+           (or (string=? (substring text i (+ i m)) part) (loop (+ i 1)))))))
+
+(define (files-under path)
+  (if (file-directory? path)
+      (apply append (map (lambda (entry) (files-under (string-append path "/" entry))) (directory-list path)))
+      (list path)))
+
+(define (git-path)
+  (let-values ([(status output) (run-program "sh" '("-c" "command -v git"))])
+    output))
+
+(define (logging-git folder)
+  (let ([real (string-trim (git-path))])
+    (write-file! (string-append folder "/git")
+      (format "#!/bin/sh\necho \"$*\" >> ~a/log\nexec ~a \"$@\"\n" folder real))
+    (chmod (string-append folder "/git") #o755)
+    folder))

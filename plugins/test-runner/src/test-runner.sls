@@ -12,11 +12,11 @@
     (for-each
       (lambda (entry) (unless (cdr entry) (printf "FAIL ~a: not a test file or a folder\n" (car entry))))
       found)
-    (let ([queue (apply append (map (lambda (entry) (or (cdr entry) '())) found))]
-          [root (format "~a/tuna-test-~a" (%temporary-folder) (get-process-id))]
-          [count 0]
-          [passed? (for-all (lambda (entry) (and (cdr entry) #t)) found)])
-      (delete-tree root)
+    (let* ([queue (apply append (map (lambda (entry) (or (cdr entry) '())) found))]
+           [root (format "~a/tuna-test-~a" (%temporary-folder) (get-process-id))]
+           [count 0]
+           [passed? (and (for-all (lambda (entry) (and (cdr entry) #t)) found)
+                         (begin (delete-tree root) (%install-for (map normal-path queue) root)))])
       (for-each join
         (map (lambda (i)
                (spawn-task
@@ -36,6 +36,73 @@
              (iota %parallel)))
       (delete-tree root)
       passed?)))
+
+;; Every test file's Tuna shares the runner's store and one compiled
+;; folder per working tree, so what one compiles the next loads. They are
+;; compiled first, once, by an install that also walks the test files.
+(define %shared-folders #f)
+
+(define (%install-for files root)
+  (let* ([trees (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
+                            '() files)]
+         [configuration (string-append (path-parent (plugins:configuration-file)) "/tests/"
+                          (number->string (equal-hash trees) 16) ".ss")])
+    (set! %shared-folders
+      (list (cons "TUNA_STORE" (or (%variable "TUNA_STORE") (plugins:store)))
+            (cons "TUNA_COMPILED" (or (%variable "TUNA_COMPILED") (plugins:compiled-folder configuration)))))
+    (let ([home (string-append root "/install")])
+      (%run-script
+        (string-append "set -e\n" (%home-script home #f)
+          (format "printf '%s' ~a > ~a\n" (shell-quote (apply string-append (map %source-text trees)))
+            (shell-quote (string-append home "/.config/tuna/init.ss")))))
+      (let ([status
+             (%run-script
+               (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} ~a --install~{ ~a~} >~a 2>&1\n"
+                 (shell-quote home)
+                 (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))
+                 (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry))))
+                      (filter cdr (home-environment home)))
+                 (shell-quote (normal-path (car (command-line)))) (map shell-quote files)
+                 (shell-quote (string-append root "/install.out"))))])
+        (let ([output (if (file-exists? (string-append root "/install.out")) (read-text-file (string-append root "/install.out")) "")])
+          (if (eqv? status 0)
+              #t
+              (begin
+                (printf "FAIL install: exited with status ~a\n~a" status (%labelled "output" output))
+                (flush-output-port (current-output-port))
+                #f)))))))
+
+(define (%variable name)
+  (let ([value (getenv name)]) (and value (> (string-length value) 0) value)))
+
+;; The plugins/ folder of the working tree the running test file is in,
+;; whose plugins the test run's source gives.
+(define (plugins-folder)
+  (let ([running (getprop 'test-runner 'file #f)])
+    (unless running (assertion-violation 'test-runner:plugins-folder "no test file is running"))
+    (string-append (%working-tree running) "/plugins")))
+
+;; A file holding this Tuna's roots, for a Chez script a test starts to
+;; find the libraries this Tuna uses.
+(define (roots-file)
+  (let ([file (string-append (getenv "HOME") "/library-directories.ss")])
+    (call-with-output-file file (lambda (p) (write (library-directories) p)) 'replace)
+    file))
+
+;; The folder holding plugins/ above a test file: Tuna's own tests sit in
+;; its tests/, a plugin's in plugins/NAME/tests/, and a test's own test
+;; files deeper in either.
+(define (%working-tree file)
+  (let* ([tests (%tests-folder file)] [owner (path-parent tests)])
+    (if (string=? (path-last (path-parent owner)) "plugins")
+        (path-parent (path-parent owner))
+        (let up ([folder owner])
+          (cond
+            [(member folder '("" "/")) owner]
+            [(and (not (string=? (path-last folder) "plugins")) (file-directory? (string-append folder "/plugins"))) folder]
+            [else (up (path-parent folder))])))))
+
+(define (%source-text tree) (format "~s\n" `(source tuna (local ,tree))))
 
 ;; Files in folders under tests/ are run only by the tests that launch
 ;; them, so a path names a test file only when it sits directly in tests/.
@@ -121,21 +188,36 @@
 
 (define (%bin) (path-parent (normal-path (car (command-line)))))
 
-;; The child finds an own plugin's test modules where it finds the plugin,
-;; in the install. The kernel's are not installed, and its tests use them
-;; as the user's lib/ modules, so those are copied there.
+;; A plugin's test modules are found where the plugin is, in a test run.
+;; The kernel's tests use theirs as the user's lib/ modules, so those are
+;; copied there.
 (define (%lib-to-copy file)
-  (let ([tests (%tests-folder file)])
-    (and (not (file-directory? (format "~a/plugins/~a/src" (%bin) (path-last (path-parent tests)))))
+  (let* ([tests (%tests-folder file)] [owner (path-parent tests)])
+    (and (not (file-exists? (format "~a/src/~a.sls" owner (path-last owner))))
          (string-append tests "/lib"))))
 
 ;; Nothing of the user's that would change what a test does reaches the
-;; program: no configuration, no saved data, no git settings, and Tuna's
-;; own plugins from the install.
+;; program: no configuration, no saved data, no git settings; it shares
+;; the run's store and compiled folder, and finds test modules as the
+;; test that started it does.
 (define (home-environment home)
   (unless (string? home) (assertion-violation 'test-runner:home-environment "not a string" home))
   `(("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
-    ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f)))
+    ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f) ("TUNA_TESTS" . "1")
+    ,@(or %shared-folders
+          (map (lambda (name) (cons name (%variable name))) '("TUNA_STORE" "TUNA_COMPILED")))))
+
+;; The sources of the running configuration, which a test's own Tuna
+;; needs to find any plugin.
+(define (%sources-text)
+  (let ([file (plugins:configuration-file)])
+    (if (file-exists? file)
+        (apply string-append
+          (map (lambda (form) (format "~s\n" form))
+               (filter (lambda (form) (and (pair? form) (eq? (car form) 'source)))
+                       (map (lambda (form) (if (annotation? form) (annotation-stripped form) form))
+                            (plugins:file-forms file)))))
+        "")))
 
 (define make-home!
   (case-lambda
@@ -146,7 +228,7 @@
        (assertion-violation 'test-runner:make-home! "not a string" configuration))
      (let ([running (getprop 'test-runner 'file #f)] [home (normal-path home)])
        (unless running (assertion-violation 'test-runner:make-home! "no test file is running"))
-       (let ([init (and configuration (normal-path (%from-running configuration)))])
+       (let ([init (and configuration (normal-path (%from-running configuration)))] [sources (%sources-text)])
          (when (and init (not (file-regular? init)))
            (assertion-violation 'test-runner:make-home! "no such file" init))
          (%run-script
@@ -154,7 +236,12 @@
              (%home-script home (%lib-to-copy running))
              (if init
                  (format "cp ~a ~a\n" (shell-quote init) (shell-quote (string-append home "/.config/tuna/init.ss")))
-                 "")))
+                 (format ": > ~a\n" (shell-quote (string-append home "/.config/tuna/init.ss"))))))
+         ;; After the copy's own forms, so the line numbers its reports
+         ;; give are the file's.
+         (call-with-output-file (string-append home "/.config/tuna/init.ss")
+           (lambda (p) (put-string p sources))
+           'append)
          (void)))]))
 
 ;; The install's compiled plugins are copied in, as a home's compiled
@@ -186,6 +273,9 @@
             (string-append
               (format "exec </dev/null >~a 2>~a\n" (q output) (q errors))
               (%home-script home (%lib-to-copy file))
+              (format "[ -e ~a ] || printf '%s' ~a > ~a\n"
+                (q (string-append home "/.config/tuna/init.ss")) (q (%source-text (%working-tree file)))
+                (q (string-append home "/.config/tuna/init.ss")))
               (format "cd ~a\n" (q home))
               (format "env~{ -u ~a~}~{ ~a~} timeout -k 10 ~a ~a ~a\n"
                 (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))

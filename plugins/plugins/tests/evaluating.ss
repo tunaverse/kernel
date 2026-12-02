@@ -24,15 +24,20 @@
       (check-equal? 'went-on value)
       (check-equal? '("careful") (map plugins-test:message reports)))))
 
-(test "module-source names a module's plugin by its git address or local folder, user for lib/, and tuna for Tuna's own"
+(test "module-source names a module's plugin by the address of its repository or local folder, a source's included, user for lib/, and tuna for the program's own"
   (plugins-test:at-repl `(use-plugin vertico (git ,(plugins-test/remotes:url "vertico"))))
   (check-equal? (plugins-test/remotes:url "vertico") (plugins:module-source '(vertico)))
   (check-equal? 'user (plugins:module-source '(greet)))
-  (check-equal? 'tuna (plugins:module-source '(kill-ring))))
+  (check-equal? (cadr (assq 'local (cddr (car (plugins-test:run-sources))))) (plugins:module-source '(kill-ring)))
+  (check-equal? 'tuna (plugins:module-source '(plugins))))
 
-(test "install! refuses a line with no source, and update! a local plugin"
-  (check-equal? "no source for the plugin" (plugins-test:raised-message (lambda () (plugins:install! '(use-plugin nowhere)))))
+(test "install! refuses a name no source holds, and a local plugin is never updated"
+  (check-equal? "no source holds nowhere" (plugins-test:raised-message (lambda () (plugins:install! 'nowhere))))
   (plugins-test:write-file! (plugins-test:home-path "src" "notes" "src" "notes.sls") (plugins-test:module-text '((define (where) "notes"))))
   (plugins:install! '(use-plugin notes (local "~/src/notes")))
-  (check-equal? "a local plugin is not fetched" (plugins-test:raised-message (lambda () (plugins:update! 'notes))))
+  (check-equal? "notes is not from a git repository, so it is never updated" (plugins-test:raised-message (lambda () (plugins:plan-update 'notes))))
   (check-equal? #f (plugins:commit 'notes)))
+
+(test "module-source raises what finding the module's plugin raises, rather than file its saved data elsewhere"
+  (guard (c [#t #f]) (plugins-test:at-repl '(use-plugin stray (source nowhere))))
+  (check-equal? "no source is named nowhere" (plugins-test:raised-message (lambda () (plugins:module-source '(stray))))))

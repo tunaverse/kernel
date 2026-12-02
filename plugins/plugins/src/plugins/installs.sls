@@ -5,27 +5,18 @@
     write-file-atomically!
     run-git
     git
-    checked-out-commit
     commits-equal?
-    check-out!
-    clone!
-    fetch!
-    commit-present?
-    ancestor?
-    build!
     run-build!
-    call-paused
-    check-not-fetching
-    fetching?
+    call-off-main
     source-extensions
     library-files
+    library-file?
+    strip-extension
     tuna-file?
     reserved-library-name?)
   (import (chezscheme) (plugins process) (plugins files)
-          (only (tuna) current-task fork-task join-task spawn-task make-cancelled cancelled?))
+          (only (tuna) current-task fork-task join-task make-cancelled cancelled?))
 
-  ;; An id names a folder beside the .<id>.new and .<id>.old folders an
-  ;; install moves aside.
   (define (install-id? x)
     (and (symbol? x)
          (let ([s (symbol->string x)])
@@ -40,13 +31,37 @@
        (delete-directory path)]
       [(file-exists? path #f) (delete-file path)]))
 
+  (define c-fsync (begin (load-shared-object #f) (foreign-procedure __collect_safe "fsync" (int) int)))
+  (define c-readlink (foreign-procedure "readlink" (string u8* size_t) ssize_t))
+
+  ;; A path that is a link, such as an init.ss kept with the user's
+  ;; dotfiles, is written through to the file it names, so the link stays.
+  (define (link-target path)
+    (let loop ([path path] [hops 0])
+      (if (and (fx< hops 40) (file-symbolic-link? path))
+          (let* ([buffer (make-bytevector 4096)] [n (c-readlink path buffer 4096)])
+            (if (fx<= n 0)
+                path
+                (let ([target (utf8->string (bytevector-truncate! buffer n))])
+                  (loop (if (path-absolute? target) target (string-append (path-parent path) "/" target)) (fx+ hops 1)))))
+          path)))
+
+  ;; Each writer has a temporary of its own, since writers outside a lock
+  ;; may write one path at once, and the text reaches the disk before the
+  ;; rename does, so a crash leaves the old file or the new one.
   (define (write-file-atomically! path text)
-    (let ([temporary (string-append path ".new")])
-      (call-with-port
-        (open-file-output-port temporary (file-options no-fail) (buffer-mode block)
-          (make-transcoder (utf-8-codec)))
-        (lambda (p) (put-string p text)))
-      (rename-file temporary path)))
+    (let* ([path (link-target path)]
+           [temporary (format "~a.~a.new" path (gensym->unique-string (gensym)))])
+      (guard (c [#t (delete-file temporary #f) (raise c)])
+        (call-with-port
+          (open-file-output-port temporary (file-options no-fail) (buffer-mode block)
+            (make-transcoder (utf-8-codec)))
+          (lambda (p)
+            (put-string p text)
+            (flush-output-port p)
+            (unless (fx= (c-fsync (port-file-descriptor p)) 0)
+              (errorf 'write-file-atomically! "cannot write ~a to disk" path))))
+        (rename-file temporary path))))
 
   (define (last-line text)
     (let loop ([lines '()] [p (open-string-input-port text)])
@@ -65,66 +80,18 @@
       (unless (eqv? status 0)
         (errorf who "git failed for ~a: ~a" url (last-line output)))))
 
-  ;; Tuna checks out detached, so HEAD holds the commit.
-  (define (checked-out-commit folder)
-    (let ([head (string-append folder "/.git/HEAD")])
-      (and (file-exists? head)
-           (let ([line (call-with-input-file head get-line)])
-             (and (string? line)
-                  (fx>= (string-length line) 40)
-                  (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list line))
-                  line)))))
-
   ;; A commit may be written abbreviated.
   (define (commits-equal? a b)
     (if (fx<= (string-length a) (string-length b))
         (string-prefix? a b)
         (string-prefix? b a)))
 
-  (define (commit-present? folder commit)
-    (let-values ([(status output)
-                  (run-git (list "-C" folder "rev-parse" "--quiet" "--verify" (string-append commit "^{commit}")))])
-      (eqv? status 0)))
-
-  (define (ancestor? folder a b)
-    (let-values ([(status output) (run-git (list "-C" folder "merge-base" "--is-ancestor" a b))])
-      (eqv? status 0)))
-
-  (define (check-out! who url folder commit branch)
-    (let ([revision (cond [commit commit] [branch (string-append "origin/" branch)] [else "origin/HEAD"])])
-      (unless (commit-present? folder revision)
-        (cond
-          [commit (errorf who "commit ~a not found in ~a" commit url)]
-          [branch (errorf who "branch ~a not found in ~a" branch url)]
-          [else (errorf who "~a has no default branch" url)]))
-      (git who url "-C" folder "checkout" "--quiet" "--detach" revision)
-      (checked-out-commit folder)))
-
-  ;; Runs on any thread: it touches only the folder it fills.
-  (define (clone! who url commit branch target)
-    (delete-tree target)
-    (guard (c [#t (delete-tree target) (raise c)])
-      (git who url "clone" "--quiet" "--no-checkout" url target)
-      (check-out! who url target commit branch)))
-
-  (define (fetch! who url folder commit branch)
-    (git who url "-C" folder "remote" "set-url" "origin" url)
-    (git who url "-C" folder "fetch" "--quiet" "origin")
-    (check-out! who url folder commit branch))
-
-  ;; Third-party code, Scheme included, comes in as submodules, so they are
-  ;; fetched for every checkout.
-  (define (build! who name url folder root command program log)
-    (git who url "-C" folder "submodule" "--quiet" "update" "--init" "--recursive")
-    (run-build! who name folder root command program log))
-
   ;; The build runs in a process of its own, so one that crashes, loops,
   ;; exits or changes its directory leaves Tuna running; it has no
   ;; terminal, as git has none. It is no part of a make that may have
   ;; started Tuna, so it must not join that make's job server; and a
-  ;; makefile's $(SCHEME) is Tuna's own Chez. A submodule's .git is a file,
-  ;; so its commit is not known here.
-  (define (run-build! who name folder root command program log)
+  ;; makefile's $(SCHEME) is Tuna's own Chez.
+  (define (run-build! who name root command program log)
     (let ([command (or command
                        (if (file-exists? (string-append root "/build.ss"))
                            (list program "--script" "build.ss")
@@ -136,45 +103,30 @@
                                "GIT_TERMINAL_PROMPT=0" (string-append "SCHEME=" program) command))])
           (make-folders! (path-parent log))
           (call-with-output-file log
-            (lambda (p) (fprintf p "build~@[ of ~a~], status ~a\n~a" (checked-out-commit folder) status output))
+            (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))
             'append)
           (unless (eqv? status 0)
             (errorf who "the build of ~a failed with status ~a: ~a (output in ~a)"
               name status (last-line output) log))))))
 
-  ;; While git runs for a folder, its task pauses and the main thread goes
-  ;; on, so another install could start and share the folder.
-  (define fetching '())
-
-  (define (fetching? folder) (and (member folder fetching) #t))
-
-  (define (check-not-fetching who folder what)
-    (when (fetching? folder)
-      (assertion-violation who (string-append "git is running for the " what) (string->symbol (path-last folder)))))
-
-  ;; A cancel ends the waiting task while git may still fill the folder, so
-  ;; the folder stays taken until git is done. Code that cannot pause, such
-  ;; as code outside a task, waits for git.
-  (define (call-paused who folder what thunk)
-    (check-not-fetching who folder what)
+  ;; Git and builds block, so a task runs them on a thread of its own and
+  ;; pauses, and the main thread goes on. A cancel ends the waiting task
+  ;; while the thread finishes, so what the thunk returns may be dropped: a
+  ;; lock it takes is released inside it, unless it is one held until Tuna
+  ;; exits. Code that cannot pause, such as code outside a task, waits.
+  (define (call-off-main thunk)
     (if (not (current-task))
         (thunk)
-        (begin
-          (set! fetching (cons folder fetching))
-          ;; The thread hands its raise over rather than raising, so it is
-          ;; reported once, by the code that waited.
-          (let ([t (fork-task
-                     (lambda (restore)
-                       (dynamic-wind
-                         void
-                         (lambda ()
-                           (guard (c [(not (cancelled? c)) (lambda () (raise c))])
-                             (call-with-values thunk (lambda results (lambda () (apply values results))))))
-                         (lambda () (spawn-task (lambda (restore) (set! fetching (remove folder fetching))))))))])
-            (let-values ([(how detail) (join-task t)])
-              (if (eq? how 'returned)
-                  ((car detail))
-                  (raise (make-cancelled how))))))))
+        ;; The thread hands its raise over rather than raising, so it is
+        ;; reported once, by the code that waited.
+        (let ([t (fork-task
+                   (lambda (restore)
+                     (guard (c [(not (cancelled? c)) (lambda () (raise c))])
+                       (call-with-values thunk (lambda results (lambda () (apply values results)))))))])
+          (let-values ([(how detail) (join-task t)])
+            (if (eq? how 'returned)
+                ((car detail))
+                (raise (make-cancelled how)))))))
 
   (define (source-extensions) (map car (library-extensions)))
 

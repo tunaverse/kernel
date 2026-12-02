@@ -1,7 +1,7 @@
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define (lib-file name) (plugins-test:home-path ".config" "tuna" "lib" (string-append name ".sls")))
-(define plugins-folder (plugins-test:home-path ".local" "share" "tuna" "plugins"))
+(define plugins-folder (plugins-test:home-path "src" "mine" "plugins"))
 (define (raised form) (guard (c [(condition? c) c]) (plugins-test:at-repl form) #f))
 (define (raised-text form)
   (let ([c (raised form)]) (and c (list (and (who-condition? c) (condition-who c)) (plugins-test:message c)))))
@@ -22,17 +22,20 @@
 (plugins-test:write-lib-module! '(test-runner) '((define (where) "lib/")))
 
 (define start-reports
-  (test-runner:reports-during (lambda () (plugins-test:load-configuration! '((import (tuna)))))))
+  (test-runner:reports-during
+    (lambda ()
+      (plugins-test:load-configuration!
+        '((import (tuna)) (source mine (local "~/src/mine")) (use-plugin shadowed) (use-plugin command-line (source mine)))))))
 
-(test "a module in lib/ that replaces an installed plugin's is reported when the configuration is read"
+(test "a module in lib/ that replaces a plugin's that a line names is reported when the configuration is read"
   (check-equal? (list (format "(shadowed) in lib/ replaces ~a/shadowed/src/shadowed.sls" plugins-folder))
     (map plugins-test:message start-reports)))
 
-(test "a module is looked for in lib/, then in the installed plugins, then in Tuna's own plugins"
+(test "a module is looked for in lib/, then in the plugins the sources give"
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (shadowed)) (shadowed:where))))
   (check-equal? 'other (plugins-test:at-repl '(begin (import (other)) (other:name))))
   (check-equal? "the plugin" (plugins-test:at-repl '(begin (import (command-line)) (command-line:where))))
-  (check-equal? 'tuna (plugins:module-source '(buffers spans))))
+  (check-equal? 'tuna (plugins:module-source '(plugins conditions))))
 
 (test "a module in lib/ replaces any of Tuna's own plugins but start and plugins, which load before any line"
   (let ([own (string-append (path-parent (car (command-line))) "/plugins")])
@@ -41,9 +44,9 @@
                         (lib-file "test-runner"))
       (map module-file '((start) (plugins files) (test-runner))))))
 
-(test "a module (x-test ...) is looked for in lib/, then in the tests/lib/ of Tuna's own plugin x"
+(test "in a test run a module (x-test ...) is looked for in lib/, then in the tests/lib/ of plugin x"
   (check-equal? #t (plugins-test:at-repl '(begin (import (design-tokens-test css)) (design-tokens-test/css:prefix? "a" "ab"))))
-  (check-equal? 'tuna (plugins:module-source '(design-tokens-test css)))
+  (check-equal? (plugins:module-source '(design-tokens)) (plugins:module-source '(design-tokens-test css)))
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (jobs-test words)) (jobs-test/words:where))))
   (check-equal? 'user (plugins:module-source '(jobs-test words))))
 

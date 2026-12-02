@@ -5,8 +5,16 @@
     (test-runner:make-home! folder)
     folder))
 
+;; A home's configuration keeps the test run's sources, after the text,
+;; so the plugins it imports are found.
 (define (write-file! path text)
-  (call-with-output-file path (lambda (p) (put-string p text)) 'replace))
+  (let ([sources (if (file-exists? path)
+                     (filter (lambda (form) (and (pair? form) (eq? (car form) 'source)))
+                             (call-with-input-file path (lambda (p) (let loop () (let ([x (read p)]) (if (eof-object? x) '() (cons x (loop))))))))
+                     '())])
+    (call-with-output-file path
+      (lambda (p) (put-string p text) (for-each (lambda (form) (newline p) (write form p)) sources))
+      'replace)))
 
 (define (read-datum path) (and (file-exists? path) (call-with-input-file path read)))
 

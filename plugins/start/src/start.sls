@@ -11,13 +11,17 @@
   (let ([value (getenv variable)])
     (if (and value (> (string-length value) 0)) (normal-path value) fallback)))
 
-;; The paths after --test and the arguments after --remote are theirs, not
-;; files for a plugin to open.
+;; The paths after --test and --install and the arguments after
+;; --remote are theirs, not files for a plugin to open.
 (define (%before-test arguments)
   (cond
     [(null? arguments) '()]
-    [(member (car arguments) '("--test" "--remote")) '()]
+    [(member (car arguments) '("--test" "--remote" "--install")) '()]
     [else (cons (car arguments) (%before-test (cdr arguments)))]))
+
+(define (%after flag arguments)
+  (let ([tail (member flag arguments)])
+    (if tail (remp (lambda (a) (string-prefix? "--" a)) (cdr tail)) '())))
 
 ;; Loaded only by a test run, so an ordinary start loads nothing that only
 ;; tests use.
@@ -25,10 +29,11 @@
   (load-module! '(test-runner))
   (eval name (environment '(test-runner))))
 
-;; Loaded only by tuna --remote, which reads no configuration, so an
-;; ordinary start loads no client.
+;; Loaded only by tuna --remote, which evaluates no configuration, so an
+;; ordinary start loads no client; the configuration's sources give the
+;; server plugin.
 (define (%remote arguments)
-  (plugins:resolve-libraries!)
+  (plugins:reach! '((server client)))
   (load-module! '(server client))
   ((eval 'server/client:run (environment '(server client))) arguments))
 
@@ -46,7 +51,11 @@
   "Usage: tuna [FLAG]... [ARGUMENT]...
 
   --config=FILE         read FILE as the configuration, not ~/.config/tuna/init.ss
-  --install             install the libraries Tuna's own plugins name, compile every plugin, and exit
+  --install [FILE]...   install what the configuration reaches, and what each test FILE imports, compile it
+                        without running it, and exit
+  --update              move every line of this program's repository to this program's commit, update every
+                        other plugin and source that is not pinned, check the result as --install does, write it
+                        into the configuration, and exit
   --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
   --test-file=FILE      run one test file in this Tuna
   --remote [FLAG]... [EXPR]...
@@ -60,6 +69,11 @@
   -h, --help            print this and exit
 
 The plugins the configuration loads read the other arguments, and may take flags of their own.
+
+TUNA_STORE and TUNA_COMPILED, when set, name the folder of fetched plugins and libraries, by default
+~/.local/share/tuna, and the folder of compiled code, by default one per configuration under
+~/.cache/tuna/compiled, so that test runs share them. TUNA_TESTS, when set, gives each plugin's test
+modules and the libraries its tests name, as a test run does, to a Tuna a test starts.
 ")
 
 (define (%help-asked? arguments)
@@ -88,19 +102,25 @@ The plugins the configuration loads read the other arguments, and may take flags
            [data (%folder "XDG_DATA_HOME" (string-append home "/.local/share"))]
            [cache (%folder "XDG_CACHE_HOME" (string-append home "/.cache"))]
            [init (let ([given (%flag-value "--config=" arguments)])
-                   (if given (normal-path given) (string-append config "/tuna/init.ss")))])
+                   (if given (normal-path given) (string-append config "/tuna/init.ss")))]
+           [store (let ([given (getenv "TUNA_STORE")]) (and given (> (string-length given) 0) (normal-path given)))]
+           [compiled (let ([given (getenv "TUNA_COMPILED")]) (and given (> (string-length given) 0) (normal-path given)))]
+           [install-files (map normal-path (%after "--install" arguments))]
+           [test? (or (and (member "--test" arguments) #t) (and (%flag-value "--test-file=" arguments) #t)
+                      (pair? install-files) (let ([given (getenv "TUNA_TESTS")]) (and given (> (string-length given) 0))))])
       (command-line-arguments
         (remp (lambda (a) (or (string-prefix? "--config=" a) (string-prefix? "--test-file=" a) (string=? a "--install")))
               (%before-test arguments)))
       (unless (member "--remote" arguments)
         (%forget-inherited-address!))
-      (if (member "--install" arguments)
-          (plugins:start-install! program home init (string-append data "/tuna") (string-append cache "/tuna"))
-          (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna")))
+      (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna") store compiled test?)
       (cond
         [(member "--remote" arguments)
          => (lambda (tail) (%spawn-exiting (lambda () (exit (%remote (cdr tail))))))]
-        [(member "--install" arguments) (spawn-task (lambda (restore) (exit (if (plugins:install-all!) 0 1))))]
+        [(member "--install" arguments)
+         (%spawn-exiting (lambda () (exit (if (plugins:install-all! install-files) 0 1))))]
+        [(member "--update" arguments)
+         (%spawn-exiting (lambda () (exit (if (plugins:update-all!) 0 1))))]
         [(member "--test" arguments)
          => (lambda (tail) (%spawn-exiting (lambda () (exit (if ((%test-runner 'test-runner:run-paths) (cdr tail)) 0 1)))))]
         [(%flag-value "--test-file=" arguments)

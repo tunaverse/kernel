@@ -1,7 +1,7 @@
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define adder-commits (plugins-test/remotes:commits "chez-adder"))
-(define libraries-folder (plugins-test:home-path ".local" "share" "tuna" "libraries"))
+(define libraries-folder (string-append (plugins:store) "/libraries"))
 (define (warnings-during thunk) (map plugins-test:message (test-runner:reports-during thunk)))
 (define expected-library-line
   '(library "expected an id and clauses (git url) with (commit hex), (local folder), (library-directories root ...) or (build program argument ...)"))
@@ -29,11 +29,12 @@
   (check-equal? "2" (plugins-test:at-repl '(odd:version)))
   (check-equal? 4 (plugins-test:at-repl '(sum:total 2 2))))
 
-(test "a library from a local folder with no library-directories has the folder as its root and its objects in Tuna's cache"
+(test "a library from a local folder with no library-directories has the folder as its root and its objects in the configuration's compiled folder"
   (check-equal? (list (format "(mine thing) in lib/ replaces ~a" (plugins-test:home-path "src" "mine" "mine" "thing.sls")))
     (warnings-during (lambda () (plugins-test:at-repl '(library mine (local "~/src/mine"))))))
   (check-equal? "from ~/src/mine" (plugins-test:at-repl '(begin (import (mine other)) (mine-other))))
-  (check (file-exists? (plugins-test:home-path ".cache" "tuna" "libraries" "mine" "mine" "other.so"))))
+  (check (exists (lambda (f) (and (plugins-test:contains? f "/libraries/mine/local-") (plugins-test:contains? f "/mine/other.so")))
+                 (plugins-test:files-under (getenv "TUNA_COMPILED")))))
 
 (test "a module in lib/ wins over a library's of the same name"
   (check-equal? "from lib/" (plugins-test:at-repl '(begin (import (mine thing)) (mine-thing)))))
@@ -52,25 +53,28 @@
         (plugins-test:at-repl `(library chez-twin (git ,(plugins-test/remotes:url "chez-twin"))
                              (commit ,(plugins-test:short (car (plugins-test/remotes:commits "chez-twin")))) (library-directories "src")))))))
 
-(test "a refused library is not left installed, and the libraries of Tuna's own plugins are the install's own"
-  (check-equal? '("chez-adder" "chez-adder.installed") (sort string<? (directory-list libraries-folder))))
+(test "a refused library gives no root"
+  (check (not (exists (lambda (root) (or (plugins-test:contains? (car root) "chez-twin") (plugins-test:contains? (car root) "chez-modular")))
+                      (library-directories)))))
 
 (test "a plugin's tuna.deps holds only library lines with a git source and a commit"
-  (check-equal? (format "~a/broken-deps/tuna.deps holds (library chez-adder (local \"/tmp\")), which is not a library line with a git source and a commit"
-                  (plugins-test:home-path ".local" "share" "tuna" "plugins"))
-    (plugins-test:raised-message (lambda () (plugins-test:at-repl `(use-plugin broken-deps (git ,(plugins-test/remotes:url "broken-deps"))))))))
+  (let ([message (plugins-test:raised-message (lambda () (plugins-test:at-repl `(use-plugin broken-deps (git ,(plugins-test/remotes:url "broken-deps"))))))])
+    (check (plugins-test:contains? message (format "~a/plugins/broken-deps/" (plugins:store))))
+    (check (plugins-test:contains? message "/tuna.deps holds (library chez-adder (local \"/tmp\")), which is not a library line with a git source and a commit"))))
 
 (test "a library line with a git source needs a commit, and one with a local folder takes none"
   (check-equal? expected-library-line (raised-syntax `(library chez-adder (git ,(plugins-test/remotes:url "chez-adder")))))
   (check-equal? expected-library-line (raised-syntax '(library mine (local "~/src/mine") (commit "98df19e")))))
 
+;; The test run's store is shared by every test, so pruning is tested on
+;; a store of its own, in store.ss.
 (test "a library a removed plugin still running uses stays with it until Tuna restarts"
-  (plugins-test:at-repl `(use-plugin uses-extra (git ,(plugins-test/remotes:url "uses-extra"))))
-  (check-equal? '("chez-adder" "chez-adder.installed" "chez-extra" "chez-extra.installed") (sort string<? (directory-list libraries-folder)))
-  (plugins:remove! 'uses-extra)
-  (plugins:remove-unused!)
-  (check-equal? '("chez-adder" "chez-adder.installed" "chez-extra" "chez-extra.installed") (sort string<? (directory-list libraries-folder)))
-  (check-equal? '(sum odd uses-extra) (plugins:installed)))
+  (plugins:install! `(use-plugin uses-extra (git ,(plugins-test/remotes:url "uses-extra"))))
+  (let ([extra (lambda () (filter (lambda (root) (plugins-test:contains? (car root) "/libraries/chez-extra/")) (library-directories)))])
+    (check-equal? 1 (length (extra)))
+    (plugins:remove! 'uses-extra)
+    (check-equal? 1 (length (extra)))
+    (check (file-directory? (car (car (extra)))))))
 
 (test "a library line typed at the REPL replaces the configuration's for the session"
   (check-equal? '("the REPL's line for library chez-adder replaces that of the configuration"
