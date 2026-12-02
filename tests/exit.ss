@@ -99,13 +99,14 @@
     (check-equal? 0 status)
     (check-equal? (cons "batch-ended cancels itself" actions) events)))
 
-(test "restart runs the exit actions, then starts the same program with the same arguments"
+(test "restart runs the exit actions, then starts the same program with the same arguments and none of the old one's open files"
   (let ([home (string-append (getenv "HOME") "/restart")])
     (test-runner:make-home! home "exit/restart.ss")
     (let-values ([(status output errors) (program:run home '("--plain"))])
       (check-equal? "" errors)
       (check-equal? 3 status)
-      (check-equal? '("started with (\"--plain\")" "exit action" "started again with (\"--plain\")" "exit action")
+      (check-equal? '("started with (\"--plain\")" "held file open" "exit action"
+                      "started again with (\"--plain\")" "held file closed" "exit action")
                     (read-lines (string-append home "/events"))))))
 
 ;; The configuration notes the first event once exit is held up; one

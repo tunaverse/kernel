@@ -60,7 +60,10 @@ static int restart(const char *program, const char *argv[]) {
   sigset_t none;
   sigemptyset(&none);
   sigprocmask(SIG_SETMASK, &none, NULL);
-  close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+  /* Marked rather than closed, since Tuna's other threads may still run
+     until the exec and reuse a closed number; Linux before 5.11 cannot
+     mark them. */
+  if (close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) != 0) closefrom(3);
   execv(program, (char *const *)argv);
   perror("tuna: restart");
   return 1;

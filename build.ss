@@ -1,8 +1,3 @@
-(unless (and (string=? (scheme-version) "Chez Scheme Version 10.4.1")
-             (threaded?))
-  (errorf 'build "need threaded Chez Scheme 10.4.1, not ~a (~a)"
-    (scheme-version) (if (threaded?) "threaded" "non-threaded")))
-
 (define object-root "build/obj")
 (define source-roots '("src" "lib/chez-lang/src"))
 (library-directories

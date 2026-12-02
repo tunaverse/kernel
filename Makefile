@@ -1,7 +1,8 @@
 SCHEME ?= /usr/lib/csv10.4.1/ta6le/scheme
 # make install puts scheme in PREFIX/bin, away from the archives Tuna
-# links, which go in PREFIX/lib/csv10.4.1/MACHINE.
-CHEZ_DIR := $(patsubst %/,%,$(dir $(firstword $(wildcard $(dir $(SCHEME))scheme.h $(dir $(SCHEME))../lib/csv10.4.1/*/scheme.h))))
+# links, which go in PREFIX/lib/csvVERSION/MACHINE.
+CHEZ_VERSION := $(shell $(SCHEME) --version 2>&1)
+CHEZ_DIR := $(patsubst %/,%,$(dir $(firstword $(wildcard $(dir $(SCHEME))scheme.h $(dir $(SCHEME))../lib/csv$(CHEZ_VERSION)/*/scheme.h))))
 OBJ := build/obj
 LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
 
@@ -9,10 +10,16 @@ LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
 
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
+# check.ss exits 1 after reporting what is missing; any other failure means
+# SCHEME is not a Chez Scheme that could run it.
 build:
+	@$(SCHEME) -q --script check.ss $(CHEZ_DIR) < /dev/null; status=$$?; \
+	  if [ $$status -gt 1 ]; then echo "Tuna needs threaded Chez Scheme 10.4.1 or later; SCHEME=$(SCHEME) is not it." >&2; fi; \
+	  [ $$status = 0 ]
 	$(SCHEME) -q --script build.ss
 
 test: exe
+	sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
 	build/bin/tuna --test tests plugins/*
 
 # Not part of test, since it builds Tuna a second time.

@@ -5,13 +5,11 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}/tuna
 scheme=${SCHEME:-$(command -v scheme || true)}
 
 missing=
-for tool in git cc make; do
+for tool in git make; do
   command -v "$tool" > /dev/null || missing="$missing $tool,"
 done
-if [ -z "$scheme" ] ||
-   ! echo '(exit (if (and (threaded?) (string=? (scheme-version) "Chez Scheme Version 10.4.1")) 0 1))' |
-     "$scheme" -q > /dev/null 2>&1; then
-  missing="$missing threaded Chez Scheme 10.4.1 (set SCHEME to it or put scheme on PATH),"
+if [ -z "$scheme" ]; then
+  missing="$missing threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme on PATH),"
 fi
 if [ -n "$missing" ]; then
   echo "Tuna needs${missing%,}." >&2

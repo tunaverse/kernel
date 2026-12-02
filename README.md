@@ -7,3 +7,24 @@ An extensible computing environment written in Chez Scheme.
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jaybonthius/tuna/main/install.sh | sh
 ```
+
+## Requirements
+
+Linux, glibc 2.34, threaded Chez Scheme 10.4.1 or later, git 2.3, a C compiler, make, GNU ld, setsid, libtinfo development files.
+
+Optional; a plugin also needs what its imports need; the install loads all but test-browser and system-processes:
+
+| Plugin | Needs |
+|---|---|
+| ansi-colors, terminal | Zig 0.16.x |
+| difftastic | difft 0.68 |
+| downloads | curl, sha256sum, tar |
+| git | git 2.38 |
+| grep | rg |
+| pi | Pi 1.5.0 |
+| processes, system-processes | Linux 5.4 |
+| search | libpcre2-8 |
+| test-browser | Chromium |
+| voice | CMake 3.18, a C++17 compiler |
+| web | CMake 3.13, pkg-config, OpenSSL, zlib, brotli and zstd development files; Chrome 123, Firefox 121 or Safari 17.5 |
+| language plugins | the language server each README names |
