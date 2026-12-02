@@ -66,6 +66,12 @@ The plugins the configuration loads read the other arguments, and may take flags
   (let ([own (%before-test arguments)])
     (or (member "--help" own) (member "-h" own))))
 
+;; A service manager's stop or restart, and a closed terminal, end Tuna as
+;; exit does, so its exit actions save what they keep, as Emacs runs
+;; kill-emacs on SIGTERM and SIGHUP.
+(register-signal-handler 15 (lambda (signal) (exit)))
+(register-signal-handler 1 (lambda (signal) (exit)))
+
 ;; The configuration may rewrite the user's saved data, so asking for the
 ;; usage must not load it.
 (if (%help-asked? (cdr (command-line)))

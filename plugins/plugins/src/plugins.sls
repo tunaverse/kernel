@@ -1313,6 +1313,15 @@
 
 (define (data-folder) %data-folder)
 
+;; Each run of Tuna with one data folder is the same instance, at another
+;; time, so a name that must reach the next run, such as a socket's, is
+;; made from the folder.
+(define (instance-key)
+  (let ([hash (fold-left (lambda (hash byte) (bitwise-and (* (bitwise-xor hash byte) #x100000001b3) #xffffffffffffffff))
+                         #xcbf29ce484222325 (bytevector->u8-list (string->utf8 %data-folder)))])
+    (let ([digits (string-downcase (number->string hash 16))])
+      (string-append (make-string (fx- 16 (string-length digits)) #\0) digits))))
+
 (define (%start! program home configuration data cache install?)
   (set! %data-folder data)
   (let ([tuna (path-parent program)])

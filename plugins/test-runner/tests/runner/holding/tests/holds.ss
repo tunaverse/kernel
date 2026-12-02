@@ -1,0 +1,18 @@
+(import (tuna) (test-runner) (processes))
+
+(define p (processes:start "sleep" '("600") (lambda (bytes end) (void)) (lambda (status) (void))
+            (processes:options [held (processes:held-mode wait)])))
+(test-runner:wait-until (lambda () (processes:pid p)))
+
+(let ([file (getenv "HELD_PIDS")] [holder (call-with-input-file (format "/proc/~a/stat" (processes:pid p)) get-line)])
+  (call-with-output-file (string-append file ".new")
+    (lambda (o)
+      (write (list (processes:pid p)
+                   (let find-end ([i (- (string-length holder) 1)])
+                     (if (char=? (string-ref holder i) #\))
+                         (let ([fields (open-input-string (substring holder (+ i 1) (string-length holder)))])
+                           (read fields)
+                           (read fields))
+                         (find-end (- i 1)))))
+             o)))
+  (rename-file (string-append file ".new") file))

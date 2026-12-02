@@ -26,8 +26,12 @@
                        (let ([file (car queue)])
                          (set! queue (cdr queue))
                          (set! count (+ count 1))
-                         (unless (%run-and-tell file (format "~a/~a" root count))
-                           (set! passed? #f))
+                         (let ([home (format "~a/~a" root count)])
+                           (unless (%run-and-tell file home)
+                             (set! passed? #f))
+                           ;; A program a test held outlives its Tuna, and ends
+                           ;; once its data folder is gone.
+                           (delete-tree home))
                          (loop)))))))
              (iota %parallel)))
       (delete-tree root)

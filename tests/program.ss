@@ -155,14 +155,14 @@
         (check-equal? 'posted (read-datum (string-append folder "/posted")))
         (check (< (- (seconds-now) started) 3))))))
 
-(test "Tuna reads no standard input: with no configuration it runs until a signal ends it"
+(test "Tuna reads no standard input: with no configuration it runs until a signal ends it, SIGTERM as exit does"
   (let* ([folder (home "empty")] [r (program:start (program:tuna) folder '() '())])
     (program:send! r "(exit 6)\n")
     (pause-seconds 0.5)
     (check (not (program:ended? r)))
     (program:signal! r (processes:signal term))
     (let-values ([(status output errors) (program:wait r)])
-      (check-equal? -15 status)
+      (check-equal? 0 status)
       (check-equal? "" output)
       (check-equal? "" errors))))
 

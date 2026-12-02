@@ -169,6 +169,10 @@
   (check-equal? #f (test-runner:run-paths '("runner/tests/passes.ss" "runner/tests/fails.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/tests/reports.ss"))))
 
+(test "run-paths deletes each file's home when the file ends, so the programs it held end while other files still run"
+  (putenv "HELD_PIDS" (home "held-pids"))
+  (check-equal? #t (test-runner:run-paths '("runner/holding"))))
+
 (test "run-paths fails a path that is missing or is not a .ss file directly in a tests folder"
   (check-equal? #f (test-runner:run-paths '("runner/tests/missing.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/passes.ss"))))
