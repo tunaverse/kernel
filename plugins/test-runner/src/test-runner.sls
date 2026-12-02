@@ -374,7 +374,7 @@
             [keep (lambda (next c) (with-mutex mutex (set! reported (cons c reported))))]
             [caught (lambda () (with-mutex mutex (reverse reported)))])
        (advice-add! report keep)
-       (guard (c [(not (warning? c)) (advice-remove! report keep) (raise c)])
+       (guard (c [(not (warning-only? c)) (advice-remove! report keep) (raise c)])
          (thunk)
          (wait-until (lambda () (>= (length (caught)) count))))
        (advice-remove! report keep)

@@ -20,17 +20,15 @@
     (unless (eqv? (get-thread-id) main-thread)
       (assertion-violation who "only the main thread installs and removes plugins")))
 
-  (define (report-warning who text)
-    (report (condition (make-warning) (make-who-condition who) (make-message-condition text))))
-
   ;; Every resolution meets the same failures again, so each is reported
   ;; once per process.
   (define reported-texts (make-hashtable string-hash string=?))
 
-  (define (report-warning-once who text)
-    (unless (hashtable-contains? reported-texts text)
-      (hashtable-set! reported-texts text #t)
-      (report-warning who text)))
+  (define (report-warning-once who message . irritants)
+    (let ([text (apply format message irritants)])
+      (unless (hashtable-contains? reported-texts text)
+        (hashtable-set! reported-texts text #t)
+        (apply report-warning who message irritants))))
 
   (define (report-once c)
     (let ([text (condition-text c)])
@@ -687,17 +685,15 @@
     (let-values ([(line overridden) (choose-library-line 'library id requests (descendant 'library id))])
       (for-each
         (lambda (requester)
-          (report-warning-once 'library
-            (format "~a line for library ~a replaces that of ~a"
-              (if (find (lambda (r) (eq? (cdr r) 'repl)) requests) "the REPL's" "the configuration's")
-              id (describe-requester requester))))
+          (report-warning-once 'library "~a line for library ~a replaces that of ~a"
+            (if (find (lambda (r) (eq? (cdr r) 'repl)) requests) "the REPL's" "the configuration's")
+            id (describe-requester requester)))
         overridden)
       (let ([current (hashtable-ref library-locations id #f)])
         (cond
           [(and current (library-lines-equal? (location-line current) line)) (void)]
           [(and current (loaded-location? current))
-           (report-warning-once 'library
-             (format "library ~a is loaded, so its new line takes effect when Tuna starts again" id))]
+           (report-warning-once 'library "library ~a is loaded, so its new line takes effect when Tuna starts again" id)]
           [else
            (let ([location (place-library! id line)])
              (check-library-clash! id location)
@@ -864,7 +860,7 @@
         (let-values ([(source object found?)
                       (default-library-search-handler 'import (car file) roots (library-extensions))])
           (when source
-            (report-warning-once 'import (format "~a in lib/ replaces ~a" (car file) source)))))
+            (report-warning-once 'import "~a in lib/ replaces ~a" (car file) source))))
       (library-files lib-root)))
 
   (define (module-file-of name)
@@ -1021,17 +1017,16 @@
                   (reached-origins)))])
       (unless (null? shadowed)
         (report-warning 'source
-          (format "plugins held by more than one source come from the first: ~{~a~^; ~}. A line naming the source, such as (use-plugin NAME (source S)), chooses one"
-            shadowed))))
+          "plugins held by more than one source come from the first: ~{~a~^; ~}. A line naming the source, such as (use-plugin NAME (source S)), chooses one"
+          shadowed)))
     (for-each
       (lambda (entry)
         (let ([kind (car entry)] [name (cadr entry)] [url (caddr entry)] [commit (cadddr entry)])
           (when (and commit (guard (c [#t #f])
                               (and (program-repository? url)
                                    (call-off-main (lambda () (paths-differ? store-root url program-commit commit program-paths))))))
-            (report-warning 'source
-              (format "~a ~a is at ~a, where the program's own files differ from this Tuna's (~a): run install.sh"
-                kind name (substring commit 0 (min 8 (string-length commit))) program-commit)))))
+            (report-warning 'source "~a ~a is at ~a, where the program's own files differ from this Tuna's (~a): run install.sh"
+              kind name (substring commit 0 (min 8 (string-length commit))) program-commit))))
       (append
         (filter values
           (map (lambda (s)
@@ -1806,7 +1801,7 @@
               [(cancelled? c) (raise-continuable c)]
               ;; Compiling a library compiles its body twice, so one warning
               ;; can be raised twice; report each message once.
-              [(and (warning? c) (not (serious-condition? c)))
+              [(warning-only? c)
                (let ([text (condition-text c)])
                  (unless (member text warned)
                    (set! warned (cons text warned))

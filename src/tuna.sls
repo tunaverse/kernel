@@ -7,5 +7,5 @@
     define-public advice-add! advice-remove! override-set! override-remove!
     changeable? definition-changes definition-documentation
     load-module! eval-in-module module-file restart
-    report report-owner tick batch-ended module-loaded exit-anyway?)
+    report report-owner report-warning warning-only? tick batch-ended module-loaded exit-anyway?)
   (import (tuna conditions) (tuna kernel) (tuna modules)))

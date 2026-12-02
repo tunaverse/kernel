@@ -1,4 +1,4 @@
-(import (tuna) (test) (test-runner) (only (tuna kernel) call-reporting))
+(import (tuna) (test) (test-runner) (only (tuna kernel) call-reporting) (only (tuna conditions) condition-text))
 
 ;; Chez finds a module stale when its source is newer than its object, and
 ;; file times step with the kernel's clock tick, 1 to 10 ms, so a rewrite
@@ -53,6 +53,37 @@
       (call-reporting (lambda () (vector-ref (vector) 0))))
     (advice-remove! report raising)
     (check-equal? 2 (length (filter (lambda (c) (char=? c #\newline)) (string->list (get-output-string written)))))))
+
+(test "report-warning reports a warning made of its who, its format string and the irritants"
+  (let ([reported (reports-during 2
+                    (lambda ()
+                      (report-warning 'spell "~a is not a word; did you mean ~s?" "teh" "the")
+                      (report-warning #f "~a words checked" 3)))])
+    (check-equal? '(#t #t) (map (lambda (r) (warning-only? (car r))) reported))
+    (check-equal? '("spell: teh is not a word; did you mean \"the\"?" "3 words checked")
+      (map (lambda (r) (condition-text (car r))) reported))))
+
+(test "report-warning's condition is warningf's: the format string is its message and the irritants are kept"
+  (let ([c (car (car (reports-during 1 (lambda () (report-warning 'spell "~a is not a word" "teh")))))])
+    (check-equal? '(#t spell "~a is not a word" ("teh"))
+      (list (format-condition? c) (condition-who c) (condition-message c) (condition-irritants c)))))
+
+(test "a raise in report's advice does not reach report-warning's caller: both are written"
+  (let ([written (open-output-string)] [raising (lambda (next c) (car '()))])
+    (advice-add! report raising)
+    (parameterize ([console-error-port written])
+      (report-warning 'spell "~a" "x"))
+    (advice-remove! report raising)
+    (check-equal? "! spell: x\n! car: () is not a pair\n" (get-output-string written))))
+
+(test "report-warning refuses a who that is not a symbol, a string or #f, and a message that is not a string"
+  (define (refused? c) (and (assertion-violation? c) (who-condition? c) (eq? 'report-warning (condition-who c))))
+  (check-raises refused? (report-warning 1 "~a" 2))
+  (check-raises refused? (report-warning 'spell 'wrong)))
+
+(test "warning-only? is true of a warning that is not serious too"
+  (check-equal? '(#t #f #f #f)
+    (map warning-only? (list (make-warning) (condition (make-warning) (make-error)) (make-error) 'oops))))
 
 (test "a module's body runs when it is imported, its imports first, whether or not the importer names them"
   (check-equal? '((report a) (report b)) (loads-during (lambda () (load-module! '(report b)))))

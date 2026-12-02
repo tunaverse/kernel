@@ -1335,8 +1335,14 @@
     (guard (e [(not (cancelled? e)) (write-report c) (write-report e)])
       (report c)))
 
-  (define (report-warning who text)
-    (report-safely (condition (make-warning) (make-who-condition who) (make-message-condition text))))
+  (define (report-warning who message . irritants)
+    (unless (or (not who) (symbol? who) (string? who))
+      (assertion-violation 'report-warning "not a symbol, a string or #f" who))
+    (unless (string? message)
+      (assertion-violation 'report-warning "not a string" message))
+    (report-safely
+      (condition (make-warning) (if who (make-who-condition who) (condition)) (make-format-condition)
+                 (make-message-condition message) (make-irritants-condition irritants))))
 
   ;; Chez runs its source optimizer twice, so one compile warning can be
   ;; raised twice; a warning whose text was reported already is not

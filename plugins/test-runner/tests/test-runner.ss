@@ -90,6 +90,14 @@
           (check-raises error? (test-runner:reports-during (lambda () (error 'here "raised"))))
           (report (make-message-condition "after")))))))
 
+(test "reports-during's advice goes when the thunk raises a warning that is also an error"
+  (check-equal? '("after")
+    (map message-of
+      (test-runner:reports-during
+        (lambda ()
+          (check-raises error? (test-runner:reports-during (lambda () (raise (condition (make-warning) (make-error))))))
+          (report (make-message-condition "after")))))))
+
 (test "reports-during checks its arguments"
   (check-raises assertion-violation? (test-runner:reports-during 'thunk))
   (check-raises assertion-violation? (test-runner:reports-during void -1)))
