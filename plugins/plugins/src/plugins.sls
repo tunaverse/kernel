@@ -4,7 +4,7 @@
 (module %manager (start-plugins! read-configuration-lines! read-configuration-line! configuration-line read-repl-line! raise-line-failure
                   plugin-line? line-id index-module? install-plugin! update-plugin! remove-plugin!
                   remove-unused-plugins! installed-plugins plugin-commit module-plugin-source
-                  configuration-file module-file-of install-own-libraries! own-plugin-ids
+                  configuration-file module-file-of install-own-libraries! own-plugin-ids refresh-roots!
                   reached-left-out unavailable-library-of build-failure-of test-library-names failure-text)
   (define main-thread (get-thread-id))
 
@@ -1309,7 +1309,12 @@
 
 (define (configuration-file) (%configuration-file))
 
+(define %data-folder #f)
+
+(define (data-folder) %data-folder)
+
 (define (%start! program home configuration data cache install?)
+  (set! %data-folder data)
   (let ([tuna (path-parent program)])
     (start-plugins! program home configuration (string-append (path-parent configuration) "/lib")
       (normal-path (string-append tuna "/plugins"))
@@ -1328,6 +1333,10 @@
   (%start! program home configuration data cache #t))
 
 (define (installed) (installed-plugins))
+
+;; A Tuna that reads no configuration, as tuna --remote, still imports the
+;; libraries Tuna's own plugins name.
+(define (resolve-libraries!) (refresh-roots!))
 
 (define (%left-out-cause plugin)
   (let ([library (unavailable-library-of plugin)])

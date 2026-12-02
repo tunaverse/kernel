@@ -11,11 +11,12 @@
   (let ([value (getenv variable)])
     (if (and value (> (string-length value) 0)) (normal-path value) fallback)))
 
-;; The paths after --test are the runner's, not files for a plugin to open.
+;; The paths after --test and the arguments after --remote are theirs, not
+;; files for a plugin to open.
 (define (%before-test arguments)
   (cond
     [(null? arguments) '()]
-    [(string=? (car arguments) "--test") '()]
+    [(member (car arguments) '("--test" "--remote")) '()]
     [else (cons (car arguments) (%before-test (cdr arguments)))]))
 
 ;; Loaded only by a test run, so an ordinary start loads nothing that only
@@ -23,6 +24,18 @@
 (define (%test-runner name)
   (load-module! '(test-runner))
   (eval name (environment '(test-runner))))
+
+;; Loaded only by tuna --remote, which reads no configuration, so an
+;; ordinary start loads no client.
+(define (%remote arguments)
+  (plugins:resolve-libraries!)
+  (load-module! '(server client))
+  ((eval 'server/client:run (environment '(server client))) arguments))
+
+;; A Tuna started by a program of another Tuna would pass the other's
+;; address on to its own children, which must reach this one or none.
+(define (%forget-inherited-address!)
+  ((begin (load-shared-object #f) (foreign-procedure "unsetenv" (string) int)) "TUNA_SOCKET"))
 
 ;; A test run that raises has nothing left to do, and nothing else would
 ;; end the process.
@@ -36,6 +49,11 @@
   --install             install the libraries Tuna's own plugins name, compile every plugin, and exit
   --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
   --test-file=FILE      run one test file in this Tuna
+  --remote [FLAG]... [EXPR]...
+                        evaluate EXPR, or standard input, in the running Tuna that TUNA_SOCKET or --to=PID
+                        or --to=PATH names, print its output and values, and exit; --list lists the running
+                        Tunas, --module=NAME evaluates inside a module, --wait waits for the Tuna to accept,
+                        and --mcp serves the tools tuna_eval and tuna_list over MCP on standard input
   --version             print the version and exit, if it is the only argument
   --script FILE ARG...  run a Chez Scheme script as scheme --script does, if it comes first
   --start=FOLDER        load start from FOLDER before the install's, if it comes first
@@ -68,10 +86,14 @@ The plugins the configuration loads read the other arguments, and may take flags
       (command-line-arguments
         (remp (lambda (a) (or (string-prefix? "--config=" a) (string-prefix? "--test-file=" a) (string=? a "--install")))
               (%before-test arguments)))
+      (unless (member "--remote" arguments)
+        (%forget-inherited-address!))
       (if (member "--install" arguments)
           (plugins:start-install! program home init (string-append data "/tuna") (string-append cache "/tuna"))
           (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna")))
       (cond
+        [(member "--remote" arguments)
+         => (lambda (tail) (%spawn-exiting (lambda () (exit (%remote (cdr tail))))))]
         [(member "--install" arguments) (spawn-task (lambda (restore) (exit (if (plugins:install-all!) 0 1))))]
         [(member "--test" arguments)
          => (lambda (tail) (%spawn-exiting (lambda () (exit (if ((%test-runner 'test-runner:run-paths) (cdr tail)) 0 1)))))]
