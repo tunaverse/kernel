@@ -600,12 +600,34 @@
   ;; walk that loads.
   (define roots-stale? #f)
 
-  (define (file-skip-cause! file)
-    (let ([names (apply append (map form-imports (text-forms (read-text-file file))))])
-      (call-resolving 'plugins:skipped-by
-        (lambda ()
-          (when (walk! names 'test-file) (set! roots-stale? #t))
-          (exists skip-cause names)))))
+  ;; The file's Tuna finds its lib/ modules in lib, not in this Tuna's
+  ;; lib/, so they are walked apart and never enter the shared walk.
+  (define (file-skip-cause! file lib)
+    (let ([names (apply append (map form-imports (text-forms (read-text-file file))))]
+          [lib-imports (make-hashtable equal-hash equal?)])
+      (let gather ([queue names])
+        (unless (null? queue)
+          (let* ([name (car queue)]
+                 [path (and lib (module-name? name) (not (hashtable-contains? lib-imports name)) (module-file lib name))])
+            (if path
+                (let ([imports (file-imports path)])
+                  (hashtable-set! lib-imports name imports)
+                  (gather (append (cdr queue) imports)))
+                (gather (cdr queue))))))
+      (let ([outside (remp (lambda (name) (hashtable-contains? lib-imports name))
+                           (apply append names (vector->list (hashtable-values lib-imports))))]
+            [seen (make-hashtable equal-hash equal?)])
+        (define (cause name)
+          (if (hashtable-contains? lib-imports name)
+              (and (not (hashtable-contains? seen name))
+                   (begin
+                     (hashtable-set! seen name #t)
+                     (exists cause (hashtable-ref lib-imports name '()))))
+              (skip-cause name)))
+        (call-resolving 'plugins:skipped-by
+          (lambda ()
+            (when (walk! outside 'test-file) (set! roots-stale? #t))
+            (exists cause names))))))
 
   (define (note-reached! name why)
     (unless (memq name reached-order)
@@ -1712,9 +1734,10 @@
 ;; config clause can ask which this is.
 (define system host-system)
 
-(define (skipped-by file)
+(define (skipped-by file lib)
   (unless (string? file) (assertion-violation 'plugins:skipped-by "not a string" file))
-  (file-skip-cause! (normal-path file)))
+  (unless (or (not lib) (string? lib)) (assertion-violation 'plugins:skipped-by "neither a string nor #f" lib))
+  (file-skip-cause! (normal-path file) (and lib (normal-path lib))))
 
 (define (store) (store-folder))
 

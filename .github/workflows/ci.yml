@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: ['**']
   # Builds every library from nothing against the day's packages and
   # images, and saves the store that pushes start from.
   schedule:
@@ -11,6 +11,14 @@ on:
       debug_enabled:
         type: boolean
         default: false
+      # Runs some legs alone, while one is being made to pass.
+      legs:
+        description: The native legs, as a JSON list
+        type: string
+        default: '["linux-x86-64", "linux-arm64", "macos-arm64", "macos-x86-64"]'
+      floor:
+        type: boolean
+        default: true
 permissions:
   contents: read
 # A container job's steps run in sh otherwise.
@@ -21,26 +29,36 @@ defaults:
 jobs:
   native:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    # An empty matrix is an error, so a dispatch of the floor alone skips
+    # the job instead.
+    if: github.event_name != 'workflow_dispatch' || inputs.legs != '[]'
+    # A matrix include for a name the list leaves out would add that leg
+    # back, so the runner is looked up by name.
+    runs-on: ${{ fromJSON('{"linux-x86-64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"macos-26","macos-x86-64":"macos-26-intel"}')[matrix.name] }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x86-64, runner: ubuntu-24.04 }
-          - { name: linux-arm64, runner: ubuntu-24.04-arm }
-          - { name: macos-arm64, runner: macos-26 }
-          - { name: macos-x86-64, runner: macos-26-intel }
+        name: ${{ fromJSON(inputs.legs || '["linux-x86-64", "linux-arm64", "macos-arm64", "macos-x86-64"]') }}
     steps:
+      # The plugins tests copy the program's repository and need the
+      # commit before the one built.
       - uses: actions/checkout@v7
         with:
           submodules: true
+          fetch-depth: 0
       - name: Packages
         run: |
           echo "TUNA_STORE=$HOME/store" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install -y pkg-config libssl-dev zlib1g-dev libbrotli-dev libzstd-dev libpcre2-dev libncurses-dev ripgrep
+            sudo apt-get install -y pkg-config libssl-dev zlib1g-dev libbrotli-dev libzstd-dev libpcre2-dev libncurses-dev ripgrep zsh socat uidmap
+            # Ubuntu's zshrc runs compinit, which stops a new shell to ask
+            # about the image's function folders that others can write.
+            { zsh -fc 'autoload -U compaudit; compaudit' || :; } | xargs -r sudo chmod g-w,o-w
+            # The server tests act as another user through a user namespace
+            # that maps that user's id from these.
+            sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
             # Ubuntu 24.04 keeps Chromium's sandbox from making the user
             # namespaces it needs.
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -53,6 +71,9 @@ jobs:
             # What the README asks of a Mac user, and no more, so CI fails
             # where a user's install would.
             brew install cmake pkgconf openssl@3 brotli zstd
+            # macOS's loopback answers only 127.0.0.1, and web's proxy tests
+            # listen on and connect from another loopback address.
+            sudo ifconfig lo0 alias 127.0.0.2 up
           fi
       # The Arm image has no Chrome and no Chromium.
       - name: Chromium
@@ -82,6 +103,30 @@ jobs:
         with:
           path: ~/chez
           key: chez-10.4.1-${{ matrix.name }}
+      # The programs that tests of the terminal, difftastic and lsp
+      # plugins run, at the versions those tests pass with. Ubuntu's fish
+      # is 3.7, which the terminal plugin's integration does not mark
+      # input in.
+      - name: Test programs
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p ~/.local/bin
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          a=$(uname -m)
+          curl -fsSL "https://github.com/Wilfred/difftastic/releases/download/0.68.0/difft-$a-unknown-linux-gnu.tar.gz" | tar xz -C ~/.local/bin difft
+          curl -fsSL "https://github.com/fish-shell/fish-shell/releases/download/4.6.0/fish-4.6.0-linux-$a.tar.xz" | tar xJ -C ~/.local/bin fish
+          python3 -m venv ~/python-servers
+          ~/python-servers/bin/pip install --quiet ruff==0.15.9 basedpyright==1.38.2
+          ln -s ~/python-servers/bin/ruff ~/python-servers/bin/basedpyright-langserver ~/.local/bin/
+          for r in chez-lsp:c326e4dc2cc6d0873c768744af258a90c029ce48 chez-analysis:da288445a56ede90f0cdfa5c9d100cc21d3d7947 chez-fmt:bc349218ce2ddc09ce850f860fb5c6dda3578bdf; do
+            git init -q ~/czlsp/"${r%%:*}"
+            git -C ~/czlsp/"${r%%:*}" fetch -q --depth 1 "https://github.com/jaybonthius/${r%%:*}.git" "${r#*:}"
+            git -C ~/czlsp/"${r%%:*}" checkout -q FETCH_HEAD
+          done
+          cd ~/czlsp/chez-lsp
+          git submodule update --init --depth 1 lib/ChezScheme
+          git -C lib/ChezScheme submodule update --init --depth 1 nanopass
+          make SCHEME="$HOME/chez/bin/scheme" deps install PREFIX="$HOME/.local"
       # Each store is saved under a key of its own and never replaced, so
       # a push takes the newest and builds only what was pinned since.
       - name: Library store
@@ -116,9 +161,13 @@ jobs:
           limit-access-to-actor: true
           wait-timeout-minutes: 15
 
-  # The oldest glibc Tuna supports. make exe runs before the plugins'
-  # packages are installed, so it shows the README's core line is enough.
+  # The oldest glibc Tuna supports. make exe runs before web's packages
+  # are installed, so it shows the README's core line is enough. Plugin
+  # tests run on the native legs only: in a container they would test the
+  # container, whose seccomp profile refuses Chromium's sandbox and kcmp,
+  # and which gives programs no terminal.
   floor:
+    if: github.event_name != 'workflow_dispatch' || inputs.floor
     runs-on: ubuntu-24.04
     container: almalinux:9
     timeout-minutes: 45
@@ -133,6 +182,10 @@ jobs:
         run: |
           dnf -y install gcc make binutils ncurses-devel
           echo "TUNA_STORE=$HOME/store" >> "$GITHUB_ENV"
+          # The workspace belongs to the host's runner user, not to the
+          # container's root, and git refuses a repository another user
+          # owns.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Chez
         id: chez
         uses: actions/cache/restore@v6
@@ -155,17 +208,10 @@ jobs:
           key: chez-10.4.1-floor
       - name: Build
         run: make exe SCHEME="$HOME/chez/bin/scheme"
-      - name: Plugin rows
-        run: |
-          dnf -y install epel-release
-          dnf -y install procps-ng cmake gcc-c++ pkgconf-pkg-config openssl-devel zlib-devel brotli-devel libzstd-devel pcre2-devel xz ripgrep chromium
-          # EPEL names the program chromium-browser.
-          ln -s /usr/bin/chromium-browser /usr/local/bin/chromium
-          z=0.16.0
-          a=$(uname -m)
-          mkdir /opt/zig
-          curl -fsSL "https://ziglang.org/download/$z/zig-$a-linux-$z.tar.xz" | tar xJ --strip-components=1 -C /opt/zig
-          ln -s /opt/zig/zig /usr/local/bin/zig
+      # A core test runs a Tuna with web loaded, and the runner's time
+      # limit finds a test's processes with ps.
+      - name: Web row
+        run: dnf -y install procps-ng cmake gcc-c++ pkgconf-pkg-config openssl-devel zlib-devel brotli-devel libzstd-devel
       - name: Library store
         id: store
         if: github.event_name != 'schedule'
@@ -175,8 +221,7 @@ jobs:
           key: store-floor-${{ github.run_id }}
           restore-keys: store-floor-
       # The container runs as root, which reads files of mode 000 that
-      # tests expect refused, and Chromium will not run as root with its
-      # sandbox.
+      # tests expect refused.
       - name: Test user
         run: |
           useradd -m tester
@@ -185,8 +230,6 @@ jobs:
           chown -R tester "$GITHUB_WORKSPACE" "$TUNA_STORE"
       - name: Core tests
         run: runuser -u tester -- make test-core SCHEME="$HOME/chez/bin/scheme"
-      - name: Plugin tests
-        run: runuser -u tester -- make test-plugins SCHEME="$HOME/chez/bin/scheme"
       - name: Save store
         if: always() && steps.store.outputs.cache-matched-key == ''
         uses: actions/cache/save@v6

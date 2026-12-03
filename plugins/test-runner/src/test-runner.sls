@@ -149,7 +149,7 @@
     (lambda (tree) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form (%source-line tree)))))
     (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
                 '() (map normal-path files)))
-  (partition plugins:skipped-by files))
+  (partition (lambda (file) (plugins:skipped-by file (%lib-to-copy (normal-path file)))) files))
 
 ;; Files in folders under tests/ are run only by the tests that launch
 ;; them, so a path names a test file only when it sits directly in tests/.
@@ -219,9 +219,11 @@
         path
         (string-append (path-parent running) "/" path))))
 
+;; macOS's TMPDIR ends with a slash, and the homes made inside it are
+;; compared with paths the plugin manager has made normal.
 (define (%temporary-folder)
   (let ([folder (getenv "TMPDIR")])
-    (if (and folder (> (string-length folder) 0)) folder "/tmp")))
+    (if (and folder (> (string-length folder) 0)) (normal-path folder) "/tmp")))
 
 (define (%tests-folder file)
   (let loop ([folder (path-parent file)])
@@ -236,9 +238,18 @@
 ;; The kernel's tests use theirs as the user's lib/ modules, so those are
 ;; copied there.
 (define (%lib-to-copy file)
-  (let* ([tests (%tests-folder file)] [owner (path-parent tests)])
-    (and (not (file-exists? (format "~a/src/~a.sls" owner (path-last owner))))
+  (let ([tests (%tests-folder file)])
+    (and (not (%plugin-of (path-parent tests)))
          (string-append tests "/lib"))))
+
+;; Tuna's own tree holds src/tuna.sls, so a checkout of it in a folder
+;; named tuna would look like a plugin of that name; (tuna) is the
+;; kernel's and never a plugin's.
+(define (%plugin-of folder)
+  (let ([name (path-last folder)])
+    (and (not (string=? name "tuna"))
+         (file-regular? (format "~a/src/~a.sls" folder name))
+         (string->symbol name))))
 
 ;; Nothing of the user's that would change what a test does reaches the
 ;; program: no configuration, no saved data, no git settings; it shares
@@ -340,10 +351,12 @@
 
 ;; No session is made for the command, which macOS has no tool for, so
 ;; its processes are found by their parents when the time is up, and one
-;; that has left the tree by then escapes. The watcher ends its own sleep
-;; when the command ends in time, since a watcher ended by a signal is
-;; reported on standard error and its sleep would outlive it. Each step
-;; allows for set -e, which the caller's script may have set.
+;; that has left the tree by then escapes. The watcher looks at the
+;; command a tenth of a second at a time and ends by itself once it has
+;; ended: a watcher told by a signal could take it between starting its
+;; sleep and noting the sleep's pid, and then its sleep, or the watcher,
+;; outlived the command. Each step allows for set -e, which the caller's
+;; script may have set.
 (define (time-limited-script command seconds marker)
   (unless (string? command) (assertion-violation 'test-runner:time-limited-script "not a string" command))
   (unless (and (fixnum? seconds) (fx> seconds 0)) (assertion-violation 'test-runner:time-limited-script "not a count of seconds" seconds))
@@ -353,11 +366,10 @@
       "descendants() { ps -A -o pid= -o ppid= | awk -v root=\"$1\" '{ parent[$1] = $2 } END { n = 1; found[1] = root; for (i = 1; i <= n; i++) for (p in parent) if (parent[p] == found[i]) found[++n] = p; for (i = 2; i <= n; i++) print found[i] }'; }\n"
       command " &\n"
       "child=$!\n"
-      (format "(exec 2>/dev/null; trap 'kill $s; exit 0' TERM; sleep ~a & s=$!; wait $s || exit 0; : > ~a; all=\"$child $(descendants $child)\"; kill -TERM $all || :; sleep 10; kill -KILL $all || :) &\n"
-        seconds marker)
+      (format "(exec 2>/dev/null; n=0; while kill -0 $child; do if [ $n -ge ~a ]; then : > ~a; all=\"$child $(descendants $child)\"; kill -TERM $all || :; sleep 10; kill -KILL $all || :; exit 0; fi; sleep 0.1; n=$((n + 1)); done) &\n"
+        (* seconds 10) marker)
       "watcher=$!\n"
       "status=0; wait $child || status=$?\n"
-      (format "[ -e ~a ] || kill -TERM $watcher 2>/dev/null || :\n" marker)
       "wait $watcher || :\n"
       "exit $status\n")))
 
@@ -373,9 +385,7 @@
 ;; (repl), are not the file's.
 (define (%owner-name file)
   (let* ([tests (%tests-folder file)]
-         [folder (path-parent tests)]
-         [name (path-last folder)]
-         [plugin (if (file-regular? (format "~a/src/~a.sls" folder name)) (string->symbol name) 'tuna)])
+         [plugin (or (%plugin-of (path-parent tests)) 'tuna)])
     (let loop ([path (path-root file)] [parts '()])
       (if (string=? path tests)
           `(test-file ,plugin ,@parts)

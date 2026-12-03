@@ -15,7 +15,7 @@ trap cleanup EXIT
 
 fail() {
   echo "smoke: $1" >&2
-  for f in "$dir"/out "$dir"/err; do
+  for f in "$dir"/out "$dir"/err "$dir"/*/.cache/tuna/builds/libraries/*.log; do
     [ ! -s "$f" ] || { echo "--- $f" >&2; cat "$f" >&2; }
   done
   exit 1

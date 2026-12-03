@@ -14,10 +14,10 @@
       '((for-all (lambda (name) (and (memq name (plugins:installed)) #t)) '(hooks options tables scopes owned))))))
 
 (test "a module typed at the REPL installs the plugins its import reaches, and loads them"
-  (check (not (member '(dired) (loaded-modules))))
-  (plugins-test:at-repl '(import (dired)))
-  (check (member '(dired) (loaded-modules)))
-  (check (memq 'dired (plugins:installed))))
+  (check (not (member '(which-key) (loaded-modules))))
+  (plugins-test:at-repl '(import (which-key)))
+  (check (member '(which-key) (loaded-modules)))
+  (check (memq 'which-key (plugins:installed))))
 
 (define (library-at version)
   (plugins-test:commit! "chez-pinned"

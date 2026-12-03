@@ -86,8 +86,20 @@
     (check-equal? before (plugins-test:read-file (plugins-test:configuration-path)))))
 
 (test "the test runner learns which plugin keeps a test file from running"
-  (check-equal? 'elsewhere (plugins:skipped-by test-file))
-  (check-equal? #f (plugins:skipped-by (string-append (plugins-test:remote-folder "systems") "/plugins/here/tests/uses-here.ss"))))
+  (check-equal? 'elsewhere (plugins:skipped-by test-file #f))
+  (check-equal? #f (plugins:skipped-by (string-append (plugins-test:remote-folder "systems") "/plugins/here/tests/uses-here.ss") #f)))
+
+(test "a test file's lib/ modules are found in the lib/ folder its Tuna will have, and not in another"
+  (let* ([folder (string-append (getenv "HOME") "/own-lib")]
+         [lib (string-append folder "/lib")]
+         [file (string-append folder "/tests/uses-own.ss")])
+    (plugins-test:write-file! (string-append lib "/own/outer.sls") (plugins-test:module-text '((import (own inner)))))
+    (plugins-test:write-file! (string-append lib "/own/inner.sls") (plugins-test:module-text '((import (elsewhere)))))
+    (plugins-test:write-file! file "(import (own outer))\n")
+    (check-equal? 'elsewhere (plugins:skipped-by file lib))
+    (check-equal? #f (plugins:skipped-by file #f))
+    (check-equal? #f (plugins:skipped-by file (string-append folder "/elsewhere"))))
+  (check-equal? 'elsewhere (plugins:skipped-by test-file #f)))
 
 (test "a tuna.manifest's system line names known systems, at least one, once"
   (let ([refused (lambda (text) (plugins-test:raised-message (lambda () (read-manifest "m" text))))])

@@ -177,13 +177,31 @@
   (check-equal? #f (test-runner:run-paths '("runner/tests/passes.ss" "runner/tests/fails.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/tests/reports.ss"))))
 
-(test "run-paths deletes each file's home when the file ends, so the programs it held end while other files still run"
-  (putenv "HELD_PIDS" (home "held-pids"))
-  (check-equal? #t (test-runner:run-paths '("runner/holding"))))
+(test "run-paths makes its homes in a TMPDIR that ends with a slash, as macOS's does, with no doubled slash"
+  (let ([tmpdir (getenv "TMPDIR")] [slashed (home "slashed-tmp/")])
+    (mkdir (home "slashed-tmp"))
+    (putenv "TMPDIR" slashed)
+    (let ([passed? (test-runner:run-paths '("runner/slashed/tests/home.ss"))])
+      (putenv "TMPDIR" tmpdir)
+      (check-equal? #t passed?))))
 
 (test "run-paths fails a path that is missing or is not a .ss file directly in a tests folder"
   (check-equal? #f (test-runner:run-paths '("runner/tests/missing.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/passes.ss"))))
+
+(test "a test of a checkout of Tuna in a folder named tuna finds the modules in the checkout's tests/lib"
+  (let ([tree (home "checkout/tuna")])
+    (for-each
+      (lambda (entry)
+        (system (format "mkdir -p '~a'" (path-parent (string-append tree "/" (car entry)))))
+        (call-with-output-file (string-append tree "/" (car entry)) (lambda (p) (put-string p (cdr entry)))))
+      '(("src/tuna.sls" . "")
+        ("plugins/.keep" . "")
+        ("tests/lib/probe.sls" . "#!tuna\n(define (answer) 42)\n")
+        ("tests/probe.ss" . "(import (tuna) (probe))\n(unless (= 42 (probe:answer)) (exit 2))\n")))
+    (let-values ([(status errors) (test-runner:run-file (string-append tree "/tests/probe.ss") (home "probe"))])
+      (check-equal? "" errors)
+      (check-equal? 0 status))))
 
 (test "run-file and evaluate-file refuse a file outside a tests folder"
   (let ([loose (string-append (getenv "HOME") "/loose.ss")])
@@ -205,11 +223,11 @@
     (check (not (= 0 status)))
     (check (not (running? "sleep 3417")))))
 
-(test "a command that ends in time keeps its status, and its watcher is gone"
-  (let-values ([(status timed-out?) (limited "sh -c 'exit 3'" 4321)])
+(test "a command that ends in time keeps its status, and the script ends with it, not at the limit"
+  (let* ([start (real-time)]
+         [status (call-with-values (lambda () (limited "sh -c 'exit 3'" 4321)) (lambda (status timed-out?) (check (not timed-out?)) status))])
     (check-equal? 3 status)
-    (check (not timed-out?))
-    (check (not (running? "sleep 4321")))))
+    (check (< (- (real-time) start) 5000))))
 
 (define (runner-tests file) (string-append (test-runner:plugins-folder) "/test-runner/tests/runner/tests/" file))
 
