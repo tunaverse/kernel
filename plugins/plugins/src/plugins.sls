@@ -20,7 +20,7 @@
     (unless (eqv? (get-thread-id) main-thread)
       (assertion-violation who "only the main thread installs and removes plugins")))
 
-  ;; Every resolution meets the same failures again, so each is reported
+  ;; Every resolution meets the same warnings again, so each is reported
   ;; once per process.
   (define reported-texts (make-hashtable string-hash string=?))
 
@@ -29,12 +29,6 @@
       (unless (hashtable-contains? reported-texts text)
         (hashtable-set! reported-texts text #t)
         (apply report-warning who message irritants))))
-
-  (define (report-once c)
-    (let ([text (condition-text c)])
-      (unless (hashtable-contains? reported-texts text)
-        (hashtable-set! reported-texts text #t)
-        (report c))))
 
   (define (failure-text c)
     (if (condition? c)
@@ -738,22 +732,18 @@
         (cond
           [(memq requester '(configuration repl))
            (hashtable-set! line-failures (cons 'library id) c)]
-          [(and (pair? requester) (memq (car requester) '(plugin test-files)))
+          [else
            (unless (hashtable-contains? line-failures (cons 'plugin (cdr requester)))
              (hashtable-set! line-failures (cons 'plugin (cdr requester))
-               (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c)))]
-          [else (report-once c)]))
+               (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c)))]))
       (fold-right (lambda (r kept) (if (member r kept) kept (cons r kept))) '() (map cdr requests))))
 
   (define (requests-of requester folder)
     (guard (c [(not (cancelled? c))
-               (if (and (pair? requester) (memq (car requester) '(plugin test-files)))
-                   (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
-                   (report-once c))
+               (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
                '()])
       (map (lambda (line) (cons line requester))
-           (read-library-requests (if (eq? (car requester) 'library) 'library 'use-plugin)
-             (string-append folder "/tuna.deps")))))
+           (read-library-requests (string-append folder "/tuna.manifest")))))
 
   (define (base-requests)
     (append
@@ -773,39 +763,23 @@
 
   (define library-requesters (make-eq-hashtable))
 
-  ;; A library may name libraries of its own, so the libraries chosen give
-  ;; requests in turn, until the choices settle.
   (define (resolve-libraries!)
-    (let ([base (base-requests)])
+    (let ([requests (base-requests)])
       (hashtable-clear! library-requesters)
-      (let loop ([extra '()] [earlier '()])
-        (let ([requests (append base extra)])
-          (for-each
-            (lambda (id)
-              (hashtable-delete! line-failures (cons 'library id))
-              (let ([mine (filter (lambda (r) (eq? (library-line-id (car r)) id)) requests)])
-                (hashtable-set! library-requesters id (map cdr mine))
-                (guard (c [(not (cancelled? c)) (fail-library! id mine c)])
-                  (locate-library! id mine))))
-            (request-ids requests))
-          (for-each
-            (lambda (id)
-              (unless (or (memq id (request-ids requests))
-                          (loaded-location? (hashtable-ref library-locations id #f)))
-                (hashtable-delete! library-locations id)))
-            (located-libraries))
-          (let ([next (apply append
-                        (map (lambda (id)
-                               (requests-of (cons 'library id)
-                                 (location-folder (hashtable-ref library-locations id #f))))
-                             (located-libraries)))])
-            (cond
-              [(equal? next extra) (void)]
-              [(member next earlier)
-               (report-once
-                 (condition (make-error) (make-who-condition 'library)
-                   (make-message-condition "the tuna.deps files of the libraries chosen ask for one another in a cycle that never settles")))]
-              [else (loop next (cons extra earlier))]))))))
+      (for-each
+        (lambda (id)
+          (hashtable-delete! line-failures (cons 'library id))
+          (let ([mine (filter (lambda (r) (eq? (library-line-id (car r)) id)) requests)])
+            (hashtable-set! library-requesters id (map cdr mine))
+            (guard (c [(not (cancelled? c)) (fail-library! id mine c)])
+              (locate-library! id mine))))
+        (request-ids requests))
+      (for-each
+        (lambda (id)
+          (unless (or (memq id (request-ids requests))
+                      (loaded-location? (hashtable-ref library-locations id #f)))
+            (hashtable-delete! library-locations id)))
+        (located-libraries))))
 
   ;; No plugin's import reaches a library its tests name, so an install
   ;; for a test run compiles each of them before tests run.

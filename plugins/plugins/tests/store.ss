@@ -16,7 +16,7 @@
 
 (define lib-commit
   (plugins-test:commit! "with-library"
-    (list (cons "tuna.deps" (plugins-test:forms-text (list library-line)))
+    (list (cons "tuna.manifest" (plugins-test:forms-text (list library-line)))
           (cons "src/counting.sls" (plugins-test:module-text '((import (counted)) (define (who) (counted))))))))
 
 (define (start home forms results . store)

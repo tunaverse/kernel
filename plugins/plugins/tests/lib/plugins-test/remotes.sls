@@ -95,22 +95,35 @@
              (list (cons "src/extra.sls"
                          (plugins-test:forms-text
                            '((library (extra) (export extra) (import (chezscheme)) (define (extra) "extra"))))))))]
+    [("chez-manifested")
+     (list (plugins-test:commit! name
+             (list (cons "tuna.manifest" "(library chez-adder (local \"/tmp\"))\n")
+                   (cons "src/manifested.sls"
+                         (plugins-test:forms-text
+                           '((library (manifested) (export manifested) (import (chezscheme)) (define (manifested) "manifested"))))))))]
     [("chez-modular")
      (list (plugins-test:commit! name (main "modular" '((define (name) 'modular)))))]
     [("sum") (list (plugins-test:commit! name (adder-user "sum" 0 '((define (total a b) (adder-sum a b))))))]
     [("total") (list (plugins-test:commit! name (adder-user "total" 2 '((define (version) (adder-version))))))]
     [("odd") (list (plugins-test:commit! name (adder-user "odd" 1 '((define (version) (adder-version))))))]
-    [("broken-deps")
+    [("broken-manifest")
      (list (plugins-test:commit! name
-             (cons (cons "tuna.deps" "(library chez-adder (local \"/tmp\"))\n")
-                   (main "broken-deps" '((define (name) 'broken-deps))))))]
+             (cons (cons "tuna.manifest" "(library chez-adder (local \"/tmp\"))\n")
+                   (main "broken-manifest" '((define (name) 'broken-manifest))))))]
     [("uses-extra")
      (list (plugins-test:commit! name
-             (cons (cons "tuna.deps"
+             (cons (cons "tuna.manifest"
                          (plugins-test:forms-text
                            `((library chez-extra (git ,(url "chez-extra")) (commit ,(plugins-test:short (car (commits "chez-extra"))))
                                (library-directories ("src" . "build/obj/src")) (build)))))
                    (main "uses-extra" '((define (name) 'uses-extra))))))]
+    [("uses-manifested")
+     (list (plugins-test:commit! name
+             (cons (cons "tuna.manifest"
+                         (plugins-test:forms-text
+                           `((library chez-manifested (git ,(url "chez-manifested")) (commit ,(plugins-test:short (car (commits "chez-manifested"))))
+                               (library-directories ("src" . "build/obj/src")) (build)))))
+                   (main "uses-manifested" '((import (manifested)) (define (name) (manifested)))))))]
     [else (assertion-violation 'plugins-test/remotes:commits "no such remote" name)]))
 
 (define (adder-line commit)
@@ -118,5 +131,5 @@
      (library-directories ("src" . "build/obj/src")) (build "make" "native")))
 
 (define (adder-user name index forms)
-  (cons (cons "tuna.deps" (plugins-test:forms-text (list (adder-line (list-ref (commits "chez-adder") index)))))
+  (cons (cons "tuna.manifest" (plugins-test:forms-text (list (adder-line (list-ref (commits "chez-adder") index)))))
         (main name (cons '(import (adder)) forms))))

@@ -26,14 +26,14 @@
 (define l1 (library-at 1))
 (define l2 (library-at 2))
 
-(define (deps commit)
+(define (manifest commit)
   (plugins-test:forms-text
     `((library chez-pinned (git ,(plugins-test:remote-url "chez-pinned")) (commit ,commit) (library-directories ("src" . "build/obj/src")) (build)))))
 
 (plugins-test:commit! "pins"
-  (list (cons "plugins/early/tuna.deps" (deps l1))
+  (list (cons "plugins/early/tuna.manifest" (manifest l1))
         (plugins-test:plugin-file "early" '((import (pinned)) (define (seen) (version))))
-        (cons "plugins/late/tuna.deps" (deps l2))
+        (cons "plugins/late/tuna.manifest" (manifest l2))
         (plugins-test:plugin-file "late" '((import (pinned)) (define (seen) (version))))))
 
 (test "the whole configuration is walked before its first form runs, so a later form's imported plugin's newer library pin wins, with no warning"

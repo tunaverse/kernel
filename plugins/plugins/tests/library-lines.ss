@@ -57,10 +57,16 @@
   (check (not (exists (lambda (root) (or (plugins-test:contains? (car root) "chez-twin") (plugins-test:contains? (car root) "chez-modular")))
                       (library-directories)))))
 
-(test "a plugin's tuna.deps holds only library lines with a git source and a commit"
-  (let ([message (plugins-test:raised-message (lambda () (plugins-test:at-repl `(use-plugin broken-deps (git ,(plugins-test/remotes:url "broken-deps"))))))])
-    (check (plugins-test:contains? message (format "~a/plugins/broken-deps/" (plugins:store))))
-    (check (plugins-test:contains? message "/tuna.deps holds (library chez-adder (local \"/tmp\")), which is not a library line with a git source and a commit"))))
+(test "a plugin's tuna.manifest holds only library lines with a git source and a commit"
+  (let ([message (plugins-test:raised-message (lambda () (plugins-test:at-repl `(use-plugin broken-manifest (git ,(plugins-test/remotes:url "broken-manifest"))))))])
+    (check (plugins-test:contains? message (format "~a/plugins/broken-manifest/" (plugins:store))))
+    (check (plugins-test:contains? message "/tuna.manifest holds (library chez-adder (local \"/tmp\")), which is not a library line with a git source and a commit"))))
+
+(test "a library's own tuna.manifest is never read: only a plugin's names libraries"
+  (check-equal? '()
+    (warnings-during
+      (lambda () (plugins-test:at-repl `(use-plugin uses-manifested (git ,(plugins-test/remotes:url "uses-manifested")))))))
+  (check-equal? "manifested" (plugins-test:at-repl '(uses-manifested:name))))
 
 (test "a library line with a git source needs a commit, and one with a local folder takes none"
   (check-equal? expected-library-line (raised-syntax `(library chez-adder (git ,(plugins-test/remotes:url "chez-adder")))))

@@ -66,18 +66,18 @@
 
   ;; A plugin's libraries are fixed by the plugin's commit, so each of its
   ;; lines names a git source and a commit.
-  (define (read-library-requests who file)
+  (define (read-library-requests file)
     (guard (c [(i/o-file-does-not-exist-error? c) '()])
       (call-with-input-file file
         (lambda (p)
           (let loop ([lines '()])
-            (let ([form (guard (c [(lexical-violation? c) (errorf who "~a cannot be read" file)]) (read p))])
+            (let ([form (guard (c [(lexical-violation? c) (errorf 'use-plugin "~a cannot be read" file)]) (read p))])
               (cond
                 [(eof-object? form) (reverse lines)]
                 [(and (library-line? form) (library-line-clause form 'git))
                  (loop (cons form lines))]
                 [else
-                 (errorf who "~a holds ~s, which is not a library line with a git source and a commit"
+                 (errorf 'use-plugin "~a holds ~s, which is not a library line with a git source and a commit"
                    file form)])))))))
 
   (define (describe-requester requester)
@@ -111,7 +111,7 @@
              (errorf who "~a; add a line (library ~a ...) with the clauses to use to init.ss"
                (requesters-text id key others) id)])))
       (when (and own (not (library-line-source? (car own))) (null? others))
-        (errorf who "the line for library ~a has no source: give it a git or local clause, or let a plugin's tuna.deps name it" id))
+        (errorf who "the line for library ~a has no source: give it a git or local clause, or let a plugin's tuna.manifest name it" id))
       (let ([line
              `(library ,id
                 ,@(cond
