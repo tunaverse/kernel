@@ -120,6 +120,31 @@
       (check-equal? 0 status)
       (check (file-exists? (string-append folder "/built"))))))
 
+(define (files-named folder name)
+  (if (file-directory? folder)
+      (apply append
+        (map (lambda (entry)
+               (let ([path (string-append folder "/" entry)])
+                 (cond
+                   [(file-directory? path) (files-named path name)]
+                   [(string=? entry name) (list path)]
+                   [else '()])))
+             (directory-list folder)))
+      '()))
+
+(test "tuna --install compiles the libraries a job's worker imports, which load only when a job starts, so no Tuna compiles them later"
+  (let ([home (plugins-test:scenario "worker-imports")] [folder (plugins-test:home-path "work" "zeta")]
+        [tree (path-parent (test-runner:plugins-folder))])
+    (plugins-test:write-file! (string-append folder "/src/zeta.sls")
+      (plugins-test:module-text '((import (jobs))
+                                  (jobs:define-worker (inner input emit) (import (zeta inner)) (emit (inner-answer))))))
+    (plugins-test:write-file! (string-append folder "/src/zeta/inner.sls")
+      "(library (zeta inner) (export inner-answer) (import (chezscheme)) (define (inner-answer) 42))\n")
+    (plugins-test:write-scenario-init! home `((source tuna (local ,tree)) (import (tuna)) (use-plugin zeta (local ,folder))))
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
+      (check-equal? 0 status))
+    (check-equal? 1 (length (files-named (plugins-test:scenario-file home ".cache") "inner.so")))))
+
 (test "an edit of init.ss cancelled while it waits for another Tuna's edit leaves later edits free to go"
   (let* ([key (path-last (plugins:compiled-folder (plugins:configuration-file)))]
          [held (lock-file! (format "~a/configurations/~a.lock" (plugins:store) key) 'exclusive)]

@@ -1651,6 +1651,29 @@
         (parameterize ([generate-inspector-information #f])
           (eval `(let () (import (only ,name)) #f) (scheme-environment))))))
 
+  ;; A body's own imports, as a job worker's are, are compiled when the
+  ;; body first runs, in whichever Tuna gets there first. Tunas sharing a
+  ;; compiled folder, as a test run's do, could then compile one library
+  ;; at once, and Chez, which makes an object's folder after checking it
+  ;; is missing and reads a library's run-time code apart from its
+  ;; compile-time code, fails in one of them; so the install compiles
+  ;; these too. Quoted forms and syntax templates name no import.
+  (define (local-imports file)
+    (define (scan x acc)
+      (cond
+        [(not (pair? x)) acc]
+        [(memq (car x) '(quote quasiquote syntax quasisyntax)) acc]
+        [(and (eq? (car x) 'import) (list? x))
+         (append (filter values (map import-spec-library (cdr x))) acc)]
+        [else (let loop ([x x] [acc acc])
+                (cond
+                  [(pair? x) (loop (cdr x) (scan (car x) acc))]
+                  [else acc]))]))
+    (guard (c [(not (cancelled? c)) '()])
+      (let* ([text (read-text-file file)]
+             [body (if (string-prefix? "#!tuna\n" text) (substring text 7 (string-length text)) text)])
+        (fold-left (lambda (acc form) (scan form acc)) '() (text-forms body)))))
+
   ;; Every name the configuration imports is compiled, file or no file,
   ;; so an import nothing provides fails here as it would at start. A test
   ;; file's imports may be modules the test writes, so only those found
@@ -1678,6 +1701,12 @@
                                              (and (not (memq (car name) chez-parts))
                                                   (let ([source (module-file-of name)]) (and source (tuna-file? source)))))
                                            (vector->list (hashtable-keys visited)))
+                                   (filter (lambda (name) (and (not (memq (car name) chez-parts)) (module-file-of name)))
+                                           (apply append
+                                             (map (lambda (name)
+                                                    (let ([source (module-file-of name)])
+                                                      (if (and source (tuna-file? source)) (local-imports source) '())))
+                                                  (remp skip-cause (vector->list (hashtable-keys visited))))))
                                    (if test-run? (test-library-names) '()))))])
           (for-each
             (lambda (name)
