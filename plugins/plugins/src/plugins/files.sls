@@ -1,5 +1,5 @@
 (library (plugins files)
-  (export make-folders! owner-and-mode missing-path? runtime-folder
+  (export make-folders! runtime-folder
           read-text-file string-prefix? expand-home normal-path import-spec-library)
   (import (chezscheme))
 
@@ -14,34 +14,7 @@
          (guard (c [(and (i/o-error? c) (file-directory? path)) (void)])
            (mkdir path mode)))]))
 
-  ;; statx's buffer has the same layout on every Linux machine, unlike
-  ;; stat's. A symbolic link is read as itself, so a folder that is a link
-  ;; to another user's is not taken for the user's own.
-  (define c-statx (begin (load-shared-object #f) (foreign-procedure "statx" (int string int unsigned-32 uptr) int)))
-  (define c-errno-location (foreign-procedure "__errno_location" () uptr))
-  (define c-getuid (foreign-procedure "getuid" () unsigned-32))
-  (define at-fdcwd -100)
-  (define at-symlink-nofollow #x100)
-  (define statx-mode-and-uid #x0a)
-  (define enoent 2)
-
-  (define (statx path)
-    (let ([buffer (foreign-alloc 256)])
-      (let* ([result (c-statx at-fdcwd path at-symlink-nofollow statx-mode-and-uid buffer)]
-             [errno (foreign-ref 'int (c-errno-location) 0)]
-             [answer (if (fx= result 0)
-                         (cons (foreign-ref 'unsigned-32 buffer 20) (foreign-ref 'unsigned-16 buffer 28))
-                         errno)])
-        (foreign-free buffer)
-        answer)))
-
-  (define (owner-and-mode path)
-    (let ([found (statx path)])
-      (and (pair? found) found)))
-
-  ;; Any other failure, such as a passing network error, leaves the path
-  ;; taken to exist.
-  (define (missing-path? path) (eqv? (statx path) enoent))
+  (define c-getuid (begin (load-shared-object #f) (foreign-procedure "getuid" () unsigned-32)))
 
   (define (runtime-folder)
     (define (variable name)

@@ -70,10 +70,14 @@
             (or (find (lambda (line) (not (string=? line ""))) lines) "")
             (loop (cons line lines) p)))))
 
-  ;; In a session of its own git has no terminal, so ssh fails where it
-  ;; would ask for a passphrase or a host key.
+  ;; While an install runs the main thread waits for git, so neither git
+  ;; nor ssh may wait for an answer on Tuna's terminal: ssh reads the
+  ;; terminal itself, not its input, and fails at once when its asking
+  ;; program is told to be false.
+  (define no-prompts '("GIT_TERMINAL_PROMPT=0" "SSH_ASKPASS=false" "SSH_ASKPASS_REQUIRE=force"))
+
   (define (run-git arguments)
-    (run-program "setsid" (cons* "-w" "env" "GIT_TERMINAL_PROMPT=0" "git" arguments)))
+    (run-program "env" (append no-prompts (cons "git" arguments))))
 
   (define (git who url . arguments)
     (let-values ([(status output) (run-git arguments)])
@@ -87,9 +91,9 @@
         (string-prefix? b a)))
 
   ;; The build runs in a process of its own, so one that crashes, loops,
-  ;; exits or changes its directory leaves Tuna running; it has no
-  ;; terminal, as git has none. It is no part of a make that may have
-  ;; started Tuna, so it must not join that make's job server; and a
+  ;; exits or changes its directory leaves Tuna running; git and ssh in it
+  ;; ask nothing, as for Tuna's own git. It is no part of a make that may
+  ;; have started Tuna, so it must not join that make's job server; and a
   ;; makefile's $(SCHEME) is Tuna's own Chez.
   (define (run-build! who name root command program log)
     (let ([command (or command
@@ -98,9 +102,9 @@
                            '()))])
       (unless (null? command)
         (let-values ([(status output)
-                      (run-program "setsid"
-                        (cons* "-w" "env" "-C" root "-u" "MAKEFLAGS" "-u" "MAKELEVEL" "-u" "MFLAGS"
-                               "GIT_TERMINAL_PROMPT=0" (string-append "SCHEME=" program) command))])
+                      (run-program "/bin/sh"
+                        (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
+                                no-prompts (cons (string-append "SCHEME=" program) command)))])
           (make-folders! (path-parent log))
           (call-with-output-file log
             (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))

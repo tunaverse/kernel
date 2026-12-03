@@ -3,10 +3,13 @@ SCHEME ?= /usr/lib/csv10.4.1/ta6le/scheme
 # links, which go in PREFIX/lib/csvVERSION/MACHINE.
 CHEZ_VERSION := $(shell $(SCHEME) --version 2>&1)
 CHEZ_DIR := $(patsubst %/,%,$(dir $(firstword $(wildcard $(dir $(SCHEME))scheme.h $(dir $(SCHEME))../lib/csv$(CHEZ_VERSION)/*/scheme.h))))
+MACHINE := $(notdir $(CHEZ_DIR))
+# The libraries Chez's own configure links its kernel with.
+SYSTEM_LIBRARIES := $(if $(filter %osx,$(MACHINE)),-liconv -lm -lncurses,-lm -ltinfo)
 OBJ := build/obj
 LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
 
-.PHONY: build test check-rebuild repl exe clean
+.PHONY: build test test-core test-plugins check-rebuild repl exe clean
 
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
@@ -18,9 +21,18 @@ build:
 	  [ $$status = 0 ]
 	$(SCHEME) -q --script build.ss
 
+# The plugins' tests run only once the kernel's pass, so a broken kernel
+# fails fast.
 test: exe
+	$(MAKE) test-core
+	$(MAKE) test-plugins
+
+test-core: exe
 	sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
-	build/bin/tuna --test tests plugins/*
+	build/bin/tuna --test tests
+
+test-plugins: exe
+	build/bin/tuna --test plugins/*
 
 # Not part of test, since it builds Tuna a second time.
 check-rebuild: exe
@@ -37,9 +49,9 @@ SHIPPED := start plugins test-runner
 exe: build
 	mkdir -p build/boot/fasl $(OBJ)/boot build/bin
 	$(SCHEME) -q --script boot/make-boot.ss $(CHEZ_DIR)
-	cd build/boot && ld -r -b binary -z noexecstack -o boot-files.o petite.boot scheme.boot tuna.boot
+	cc -c -I build/boot -o build/boot/boot-files.o boot/embed.S
 	cc -O2 -I$(CHEZ_DIR) -o build/bin/tuna boot/main.c build/boot/boot-files.o \
-	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a -lm -ltinfo
+	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a $(SYSTEM_LIBRARIES)
 	rm -rf build/bin/plugins build/bin/plugins-cache
 	mkdir -p build/bin/plugins
 	cp -R $(addprefix plugins/,$(SHIPPED)) build/bin/plugins/

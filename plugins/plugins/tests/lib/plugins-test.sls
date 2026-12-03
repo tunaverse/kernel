@@ -1,5 +1,5 @@
 #!tuna
-(import (plugins) (plugins process))
+(import (plugins) (plugins process) (test-runner))
 
 (define (home-path . parts)
   (apply string-append (getenv "HOME") (map (lambda (part) (string-append "/" part)) parts)))
@@ -190,12 +190,15 @@
 
 (define (scenario-command home arguments store extra)
   (let ([environment (scenario-environment home store extra)])
-    (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} timeout 100 ~a~{ ~a~} </dev/null >~a 2>~a"
-      (shell-quote home)
-      (map car (filter (lambda (entry) (not (cdr entry))) environment))
-      (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
-      (shell-quote (car (command-line))) (map shell-quote arguments)
-      (shell-quote (string-append home "/tmp/output")) (shell-quote (string-append home "/tmp/errors")))))
+    (string-append
+      (format "cd ~a && exec </dev/null >~a 2>~a\n"
+        (shell-quote home) (shell-quote (string-append home "/tmp/output")) (shell-quote (string-append home "/tmp/errors")))
+      (test-runner:time-limited-script
+        (format "env~{ -u ~a~}~{ ~a~} ~a~{ ~a~}"
+          (map car (filter (lambda (entry) (not (cdr entry))) environment))
+          (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
+          (shell-quote (car (command-line))) (map shell-quote arguments))
+        100 (string-append home "/tmp/timed-out")))))
 
 ;; The plugin manager is under test, so this module loads no plugin to
 ;; run the program.

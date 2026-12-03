@@ -51,10 +51,6 @@
 
 (define (on-main) (eqv? (get-thread-id) main-thread))
 
-(define kill (begin (load-shared-object "libc.so.6") (foreign-procedure "kill" (int int) int)))
-
-(define (send-signal! sig) (kill (get-process-id) sig))
-
 (define (bump! b) (let retry () (let ([n (unbox b)]) (unless (box-cas! b n (+ n 1)) (retry)))))
 
 (test "a cancel reaches the task it names and no other"

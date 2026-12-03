@@ -7,10 +7,11 @@
     library-line-roots
     library-line-build
     library-lines-equal?
-    read-library-requests
+    read-manifest
+    runs-on?
     choose-library-line
     describe-requester)
-  (import (chezscheme) (only (plugins installs) install-id? commits-equal?))
+  (import (chezscheme) (only (plugins installs) install-id? commits-equal?) (only (plugins system) known-systems))
 
   (define (string-clause? c)
     (and (fx= (length c) 2) (memq (car c) '(git commit local)) (string? (cadr c))))
@@ -65,20 +66,31 @@
              '(git commit local library-directories build)))
 
   ;; A plugin's libraries are fixed by the plugin's commit, so each of its
-  ;; lines names a git source and a commit.
-  (define (read-library-requests file)
-    (guard (c [(i/o-file-does-not-exist-error? c) '()])
-      (call-with-input-file file
-        (lambda (p)
-          (let loop ([lines '()])
+  ;; lines names a git source and a commit. A misspelled system would skip
+  ;; the plugin everywhere without a word, so only known ones are taken.
+  (define (read-manifest file text)
+    (define (system-line? form)
+      (and (list? form) (pair? form) (eq? (car form) 'system) (pair? (cdr form))
+           (for-all (lambda (s) (memq s known-systems)) (cdr form))))
+    (if (not text)
+        (values '() #f)
+        (let ([p (open-string-input-port text)])
+          (let loop ([lines '()] [systems #f])
             (let ([form (guard (c [(lexical-violation? c) (errorf 'use-plugin "~a cannot be read" file)]) (read p))])
               (cond
-                [(eof-object? form) (reverse lines)]
+                [(eof-object? form) (values (reverse lines) systems)]
                 [(and (library-line? form) (library-line-clause form 'git))
-                 (loop (cons form lines))]
+                 (loop (cons form lines) systems)]
+                [(and (system-line? form) (not systems)) (loop lines (cdr form))]
+                [(and (pair? form) (eq? (car form) 'system))
+                 (errorf 'use-plugin "~a holds ~s; a plugin's one system line names one or more of ~{~a~^, ~}"
+                   file form known-systems)]
                 [else
                  (errorf 'use-plugin "~a holds ~s, which is not a library line with a git source and a commit"
-                   file form)])))))))
+                   file form)]))))))
+
+  (define (runs-on? systems system)
+    (or (not systems) (and (memq system systems) #t)))
 
   (define (describe-requester requester)
     (cond

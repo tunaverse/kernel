@@ -4,9 +4,13 @@
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include "scheme.h"
 
 extern char _binary_petite_boot_start[], _binary_petite_boot_end[];
@@ -63,14 +67,24 @@ static int restart(const char *program, const char *argv[]) {
   /* Marked rather than closed, since Tuna's other threads may still run
      until the exec and reuse a closed number; Linux before 5.11 cannot
      mark them. */
+#ifdef __linux__
   if (close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) != 0) closefrom(3);
+#else
+  for (int fd = getdtablesize() - 1; fd >= 3; fd--) fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
   execv(program, (char *const *)argv);
   perror("tuna: restart");
   return 1;
 }
 
 int main(int argc, const char *argv[]) {
+#ifdef __linux__
   if (pipe2(signal_pipe, O_CLOEXEC) != 0) return 1;
+#else
+  if (pipe(signal_pipe) != 0) return 1;
+  if (fcntl(signal_pipe[0], F_SETFD, FD_CLOEXEC) != 0) return 1;
+  if (fcntl(signal_pipe[1], F_SETFD, FD_CLOEXEC) != 0) return 1;
+#endif
   if (fcntl(signal_pipe[1], F_SETFL, O_NONBLOCK) != 0) return 1;
   Sscheme_init(0);
   Sregister_boot_file_bytes("petite", _binary_petite_boot_start,
@@ -86,7 +100,14 @@ int main(int argc, const char *argv[]) {
   /* Chez gives scheme-start every argument but argv[0], and Tuna's own
      library is found beside the program, so its path goes first. */
   char resolved[PATH_MAX];
-  const char *program = realpath("/proc/self/exe", resolved) ? resolved : argv[0];
+#ifdef __APPLE__
+  char own[PATH_MAX];
+  uint32_t own_size = sizeof own;
+  const char *self = _NSGetExecutablePath(own, &own_size) == 0 ? own : NULL;
+#else
+  const char *self = "/proc/self/exe";
+#endif
+  const char *program = self && realpath(self, resolved) ? resolved : argv[0];
   const char **arguments = malloc((argc + 2) * sizeof(char *));
   if (arguments == NULL) return 1;
   arguments[0] = argv[0];

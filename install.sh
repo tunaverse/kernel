@@ -2,14 +2,15 @@
 set -eu
 source=$HOME/.local/share/tuna/source
 config=${XDG_CONFIG_HOME:-$HOME/.config}/tuna
-scheme=${SCHEME:-$(command -v scheme || true)}
+# Homebrew names Chez's program chez.
+scheme=${SCHEME:-$(command -v scheme || command -v chez || true)}
 
 missing=
 for tool in git make; do
   command -v "$tool" > /dev/null || missing="$missing $tool,"
 done
 if [ -z "$scheme" ]; then
-  missing="$missing threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme on PATH),"
+  missing="$missing threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme or chez on PATH),"
 fi
 if [ -n "$missing" ]; then
   echo "Tuna needs${missing%,}." >&2

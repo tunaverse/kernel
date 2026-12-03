@@ -3,6 +3,7 @@ set -eu
 scheme=$1
 chez_dir=${2:-}
 source=$PWD
+system=$(uname -s)
 dir=$(mktemp -d "${TMPDIR:-/tmp}/tuna-test-check.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 failures=0
@@ -59,7 +60,9 @@ EOF
 run "$scheme" -q --script "$dir/old-chez.ss" $chez_dir
 expect_status 1
 expect "Chez Scheme needed threaded 10.4.1 or later, found unthreaded 9.5.8."
-expect "glibc needed 2.34, found 2.31."
+if [ "$system" = Linux ]; then
+  expect "glibc needed 2.34, found 2.31."
+fi
 
 case="an unthreaded Chez 10.4.1"
 printf '(define (threaded?) #f)\n(load "check.ss")\n' > "$dir/unthreaded.ss"
@@ -88,6 +91,18 @@ run "$scheme" -q --script check.ss
 expect_status 1
 expect "Chez Scheme's development files needed scheme.h, libkernel.a, liblz4.a, libz.a, petite.boot and scheme.boot, found no folder holding them."
 
+case="a Chez whose machine type is not that of its development files"
+machine=$(basename "$chez_dir")
+if [ "$machine" = tarm64osx ]; then other=ta6le; else other=tarm64osx; fi
+mkdir "$dir/$other"
+for f in scheme.h libkernel.a liblz4.a libz.a petite.boot scheme.boot; do
+  ln -s "$chez_dir/$f" "$dir/$other/$f"
+done
+run "$scheme" -q --script check.ss "$dir/$other"
+expect_status 1
+expect "Chez Scheme's machine type needed $other, found $machine. Set SCHEME to the scheme whose development files are in $dir/$other."
+[ "$(grep -c "needed" "$dir/out")" = 1 ] || fail "not one failure: $(cat "$dir/out")"
+
 case="make build stops when the check fails"
 printf '#!/bin/sh\necho "$*" >> "%s/calls"\nexec "%s" "$@"\n' "$dir" "$scheme" > "$dir/logged-scheme"
 chmod +x "$dir/logged-scheme"
@@ -100,28 +115,33 @@ expect "Chez Scheme's development files needed"
 case="old and missing tools"
 bare_path "$dir/old"
 fake "$dir/old/git" 'echo "git version 2.1.4"'
-fake "$dir/old/env" 'echo "env: invalid option -- '"'C'"'" >&2; exit 125'
 run env PATH="$dir/old" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
 expect "git needed 2.3, found 2.1.4."
 expect "cc needed, found none."
-expect "GNU ld needed, found none."
-expect "setsid needed, found none."
-expect "env -C needed, found an env without -C."
 expect "tar needed, found none."
-[ "$(grep -c "needed" "$dir/out")" = 6 ] || fail "not six failures: $(cat "$dir/out")"
+[ "$(grep -c "needed" "$dir/out")" = 3 ] || fail "not three failures: $(cat "$dir/out")"
 
-case="a C compiler that cannot link libtinfo, and an ld without -b binary"
-bare_path "$dir/tinfo"
-for tool in git env setsid tar; do
-  ln -sf "$(command -v "$tool")" "$dir/tinfo/$tool"
+case="a C compiler that cannot link the terminal library or assemble .incbin"
+bare_path "$dir/cc"
+for tool in git tar; do
+  ln -sf "$(command -v "$tool")" "$dir/cc/$tool"
 done
-fake "$dir/tinfo/ld" 'echo "ld: unrecognised option -b" >&2; exit 1'
-fake "$dir/tinfo/cc" 'for a in "$@"; do [ "$a" != -ltinfo ] || { echo "cannot find -ltinfo" >&2; exit 1; }; done; exec '"$(command -v cc)"' "$@"'
-run env PATH="$dir/tinfo" "$scheme" -q --script check.ss $chez_dir
+fake "$dir/cc/cc" 'for a in "$@"; do
+  case "$a" in
+    -ltinfo|-lncurses) echo "cannot find $a" >&2; exit 1 ;;
+    *.S) echo "unknown directive .incbin" >&2; exit 1 ;;
+  esac
+done
+exec '"$(command -v cc)"' "$@"'
+run env PATH="$dir/cc" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
-expect "libtinfo development files needed, found none: cc cannot link -ltinfo."
-expect "GNU ld needed, found an ld that cannot link a file with -r -b binary."
+if [ "$system" = Darwin ]; then
+  expect "ncurses and iconv needed, found none: cc cannot link -lncurses -liconv."
+else
+  expect "libtinfo development files needed, found none: cc cannot link -ltinfo."
+fi
+expect "an assembler needed, found a cc that cannot assemble .incbin."
 [ "$(grep -c "needed" "$dir/out")" = 2 ] || fail "not two failures: $(cat "$dir/out")"
 
 case="a SCHEME that is not Chez"
@@ -134,7 +154,7 @@ case="install.sh without git, make or scheme"
 bare_path "$dir/bare"
 run env -u SCHEME HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh
 expect_status 1
-expect "Tuna needs git, make, threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme on PATH)."
+expect "Tuna needs git, make, threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme or chez on PATH)."
 [ ! -e "$dir/home" ] || fail "install.sh made $dir/home"
 
 [ "$failures" = 0 ] || exit 1

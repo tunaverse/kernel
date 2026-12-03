@@ -12,30 +12,51 @@
     (for-each
       (lambda (entry) (unless (cdr entry) (printf "FAIL ~a: not a test file or a folder\n" (car entry))))
       found)
-    (let* ([queue (apply append (map (lambda (entry) (or (cdr entry) '())) found))]
-           [root (format "~a/tuna-test-~a" (%temporary-folder) (get-process-id))]
-           [count 0]
-           [passed? (and (for-all (lambda (entry) (and (cdr entry) #t)) found)
-                         (begin (delete-tree root) (%install-for (map normal-path queue) root)))])
-      (for-each join
-        (map (lambda (i)
-               (spawn-task
-                 (lambda (restore)
-                   (let loop ()
-                     (unless (null? queue)
-                       (let ([file (car queue)])
-                         (set! queue (cdr queue))
-                         (set! count (+ count 1))
-                         (let ([home (format "~a/~a" root count)])
-                           (unless (%run-and-tell file home)
-                             (set! passed? #f))
-                           ;; A program a test held outlives its Tuna, and ends
-                           ;; once its data folder is gone.
-                           (delete-tree home))
-                         (loop)))))))
-             (iota %parallel)))
-      (delete-tree root)
-      passed?)))
+    (let-values ([(skipped queue) (%partition-skipped (apply append (map (lambda (entry) (or (cdr entry) '())) found)))])
+      (let* ([start (current-time 'time-monotonic)]
+             [root (format "~a/tuna-test-~a" (%temporary-folder) (get-process-id))]
+             [count 0]
+             [failures '()]
+             [passed? (and (for-all (lambda (entry) (and (cdr entry) #t)) found)
+                           (begin (delete-tree root) (%install-for (map normal-path queue) root)))])
+        (for-each join
+          (map (lambda (i)
+                 (spawn-task
+                   (lambda (restore)
+                     (let loop ()
+                       (unless (null? queue)
+                         (let ([file (car queue)])
+                           (set! queue (cdr queue))
+                           (set! count (+ count 1))
+                           (let ([home (format "~a/~a" root count)])
+                             (let ([failure (%run-and-tell file home)])
+                               (when failure
+                                 (set! failures (cons (cons file failure) failures))
+                                 (set! passed? #f)))
+                             ;; A program a test held outlives its Tuna, and ends
+                             ;; once its data folder is gone.
+                             (delete-tree home))
+                           (loop)))))))
+               (iota %parallel)))
+        (delete-tree root)
+        (%print-summary count (reverse failures) (%seconds-since start))
+        (unless (null? skipped)
+          (printf "~a ~a not run: ~a plugins that do not work on ~a\n" (length skipped)
+            (if (= (length skipped) 1) "test file" "test files") (if (= (length skipped) 1) "it imports" "they import")
+            plugins:system))
+        passed?))))
+
+;; A failure from early in a long run sits far above its end, which is
+;; what a reader of a log sees first, so the end names every failed file
+;; again.
+(define (%print-summary count failures seconds)
+  (printf "~a ~a, ~a passed, ~a failed, ~,1f s\n" count (if (= count 1) "file" "files") (- count (length failures)) (length failures) seconds)
+  (for-each (lambda (failure) (printf "FAIL ~a: ~a\n" (car failure) (cdr failure))) failures)
+  (flush-output-port (current-output-port)))
+
+(define (%seconds-since start)
+  (let ([took (time-difference (current-time 'time-monotonic) start)])
+    (+ (time-second took) (/ (time-nanosecond took) 1e9))))
 
 ;; Every test file's Tuna shares the runner's store and one compiled
 ;; folder per working tree, so what one compiles the next loads. They are
@@ -69,8 +90,21 @@
               #t
               (begin
                 (printf "FAIL install: exited with status ~a\n~a" status (%labelled "output" output))
+                (%print-build-logs (string-append home "/.cache/tuna/builds"))
                 (flush-output-port (current-output-port))
                 #f)))))))
+
+;; A failed build's error names only its last line, and its log is in the
+;; install's home, which the run deletes.
+(define (%print-build-logs folder)
+  (when (file-directory? folder)
+    (for-each
+      (lambda (entry)
+        (let ([path (string-append folder "/" entry)])
+          (cond
+            [(file-directory? path) (%print-build-logs path)]
+            [(string=? (path-extension entry) "log") (display (%labelled path (read-text-file path)))])))
+      (sort string<? (directory-list folder)))))
 
 (define (%variable name)
   (let ([value (getenv name)]) (and value (> (string-length value) 0) value)))
@@ -102,7 +136,20 @@
             [(and (not (string=? (path-last folder) "plugins")) (file-directory? (string-append folder "/plugins"))) folder]
             [else (up (path-parent folder))])))))
 
-(define (%source-text tree) (format "~s\n" `(source tuna (local ,tree))))
+(define (%source-line tree) `(source tuna (local ,tree)))
+
+(define (%source-text tree) (format "~s\n" (%source-line tree)))
+
+;; Whether a file's imports reach a plugin for another system is asked of
+;; the plugins of the file's working tree, which the runner's own
+;; configuration need not name, so the tree becomes a source here as it
+;; does for the install.
+(define (%partition-skipped files)
+  (for-each
+    (lambda (tree) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form (%source-line tree)))))
+    (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
+                '() (map normal-path files)))
+  (partition plugins:skipped-by files))
 
 ;; Files in folders under tests/ are run only by the tests that launch
 ;; them, so a path names a test file only when it sits directly in tests/.
@@ -129,19 +176,16 @@
 (define (%run-and-tell file home)
   (let ([start (current-time 'time-monotonic)])
     (let-values ([(status errors output) (%launch (normal-path file) home)])
-      (let ([took (time-difference (current-time 'time-monotonic) start)])
-        (if (and (eqv? status 0) (string=? errors ""))
-            (printf "ok ~a ~,1f s\n" file (+ (time-second took) (/ (time-nanosecond took) 1e9)))
-            (printf "FAIL ~a: ~a\n~a~a"
-              file
-              (cond
-                [(eq? status 'timed-out) (format "did not end within ~a s" %limit-seconds)]
-                [(eqv? status 0) "wrote to standard error"]
-                [else (format "exited with status ~a" status)])
-              (%labelled "standard error" errors)
-              (%labelled "standard output" output)))
+      (let ([failure (cond
+                       [(eq? status 'timed-out) (format "did not end within ~a s" %limit-seconds)]
+                       [(not (eqv? status 0)) (format "exited with status ~a" status)]
+                       [(not (string=? errors "")) "wrote to standard error"]
+                       [else #f])])
+        (if failure
+            (printf "FAIL ~a: ~a\n~a~a" file failure (%labelled "standard error" errors) (%labelled "standard output" output))
+            (printf "ok ~a ~,1f s\n" file (%seconds-since start)))
         (flush-output-port (current-output-port))
-        (and (eqv? status 0) (string=? errors ""))))))
+        failure))))
 
 (define (%labelled label text)
   (if (string=? text "")
@@ -267,6 +311,7 @@
          [scratch (string-append (%temporary-folder) "/tuna-test-" (gensym->unique-string (gensym)))]
          [output (string-append scratch ".out")]
          [errors (string-append scratch ".err")]
+         [timed-out (string-append scratch ".timed-out")]
          [q shell-quote]
          [status
           (%run-script
@@ -277,19 +322,44 @@
                 (q (string-append home "/.config/tuna/init.ss")) (q (%source-text (%working-tree file)))
                 (q (string-append home "/.config/tuna/init.ss")))
               (format "cd ~a\n" (q home))
-              (format "env~{ -u ~a~}~{ ~a~} timeout -k 10 ~a ~a ~a\n"
-                (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))
-                (map (lambda (entry) (q (format "~a=~a" (car entry) (cdr entry))))
-                     (filter cdr (home-environment home)))
-                %limit-seconds (q program) (q (string-append "--test-file=" file)))))])
+              (time-limited-script
+                (format "env~{ -u ~a~}~{ ~a~} ~a ~a"
+                  (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))
+                  (map (lambda (entry) (q (format "~a=~a" (car entry) (cdr entry))))
+                       (filter cdr (home-environment home)))
+                  (q program) (q (string-append "--test-file=" file)))
+                %limit-seconds timed-out)))])
     (let ([read-and-delete (lambda (path)
                              (let ([text (if (file-exists? path) (read-text-file path) "")])
                                (delete-file path #f)
-                               text))])
+                               text))]
+          [timed-out? (file-exists? timed-out)])
+      (delete-file timed-out #f)
       (let* ([errors (read-and-delete errors)] [output (read-and-delete output)])
-        ;; timeout exits 124 when its TERM ended the child, 137 when it had
-        ;; to send KILL; the shell waits for it, so the status is timeout's.
-        (values (if (memv status '(124 137)) 'timed-out status) errors output)))))
+        (values (if timed-out? 'timed-out status) errors output)))))
+
+;; No session is made for the command, which macOS has no tool for, so
+;; its processes are found by their parents when the time is up, and one
+;; that has left the tree by then escapes. The watcher ends its own sleep
+;; when the command ends in time, since a watcher ended by a signal is
+;; reported on standard error and its sleep would outlive it. Each step
+;; allows for set -e, which the caller's script may have set.
+(define (time-limited-script command seconds marker)
+  (unless (string? command) (assertion-violation 'test-runner:time-limited-script "not a string" command))
+  (unless (and (fixnum? seconds) (fx> seconds 0)) (assertion-violation 'test-runner:time-limited-script "not a count of seconds" seconds))
+  (unless (string? marker) (assertion-violation 'test-runner:time-limited-script "not a string" marker))
+  (let ([marker (shell-quote marker)])
+    (string-append
+      "descendants() { ps -A -o pid= -o ppid= | awk -v root=\"$1\" '{ parent[$1] = $2 } END { n = 1; found[1] = root; for (i = 1; i <= n; i++) for (p in parent) if (parent[p] == found[i]) found[++n] = p; for (i = 2; i <= n; i++) print found[i] }'; }\n"
+      command " &\n"
+      "child=$!\n"
+      (format "(exec 2>/dev/null; trap 'kill $s; exit 0' TERM; sleep ~a & s=$!; wait $s || exit 0; : > ~a; all=\"$child $(descendants $child)\"; kill -TERM $all || :; sleep 10; kill -KILL $all || :) &\n"
+        seconds marker)
+      "watcher=$!\n"
+      "status=0; wait $child || status=$?\n"
+      (format "[ -e ~a ] || kill -TERM $watcher 2>/dev/null || :\n" marker)
+      "wait $watcher || :\n"
+      "exit $status\n")))
 
 (define (evaluate-file file)
   (unless (string? file) (assertion-violation 'test-runner:evaluate-file "not a string" file))

@@ -189,3 +189,49 @@
   (let ([loose (string-append (getenv "HOME") "/loose.ss")])
     (call-with-output-file loose (lambda (p) (put-string p "(display 1)\n")))
     (check-raises assertion-violation? (test-runner:run-file loose (home "loose")))))
+
+(define (limited command seconds)
+  (let ([marker (home "timed-out")])
+    (delete-file marker #f)
+    (let ([status (system (string-append "exec 2>/dev/null\n" (test-runner:time-limited-script command seconds marker)))])
+      (values status (file-exists? marker)))))
+
+(define (running? pattern)
+  (= 0 (system (format "ps -A -o args= | grep -q '^~a$'" pattern))))
+
+(test "a command past its time limit is ended with everything it started, and the marker says so"
+  (let-values ([(status timed-out?) (limited "sh -c 'sleep 3417 & wait'" 1)])
+    (check timed-out?)
+    (check (not (= 0 status)))
+    (check (not (running? "sleep 3417")))))
+
+(test "a command that ends in time keeps its status, and its watcher is gone"
+  (let-values ([(status timed-out?) (limited "sh -c 'exit 3'" 4321)])
+    (check-equal? 3 status)
+    (check (not timed-out?))
+    (check (not (running? "sleep 4321")))))
+
+(define (runner-tests file) (string-append (test-runner:plugins-folder) "/test-runner/tests/runner/tests/" file))
+
+;; tuna --test in a home of its own, so its output is the run's alone.
+(define (test-run name files)
+  (let* ([h (home name)] [output (string-append h "/output")])
+    (test-runner:make-home! h)
+    (let* ([environment (test-runner:home-environment h)]
+           [status (system (format "cd '~a' && env~{ -u ~a~}~{ '~a'~} '~a' --test~{ '~a'~} > '~a' 2>&1" h
+                             (map car (filter (lambda (entry) (not (cdr entry))) environment))
+                             (map (lambda (entry) (format "~a=~a" (car entry) (cdr entry))) (filter cdr environment))
+                             (car (command-line)) files output))])
+      (values status (call-with-input-file output get-string-all)))))
+
+(define (last-lines text n)
+  (let ([lines (let loop ([p (open-string-input-port text)])
+                 (let ([line (get-line p)]) (if (eof-object? line) '() (cons line (loop p)))))])
+    (list-tail lines (max 0 (- (length lines) n)))))
+
+(test "a run ends with the counts and time, then each failed file again with why"
+  (let-values ([(status output) (test-run "summary" (list (runner-tests "passes.ss") (runner-tests "fails.ss")))])
+    (check-equal? 1 (fxmin status 1))
+    (let ([tail (last-lines output 2)])
+      (check (contains? (car tail) "2 files, 1 passed, 1 failed, "))
+      (check-equal? (format "FAIL ~a: wrote to standard error" (runner-tests "fails.ss")) (cadr tail)))))

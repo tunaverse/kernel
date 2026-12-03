@@ -95,26 +95,18 @@
     (check-equal? 'paused meanwhile)
     (check-equal? "delta" (plugins-test:at-repl '(delta:who)))))
 
-(test "git has no terminal, so ssh cannot wait for an answer on it"
+(test "git and the ssh it runs are told to ask nothing, so neither waits for an answer on Tuna's terminal"
   (let ([report-file (plugins-test:home-path "ssh-report")] [script (plugins-test:home-path "ssh")])
     (plugins-test:write-file! script
       (string-append
         "#!/bin/sh\n"
-        "{ awk '{print $6}' /proc/$$/stat\n"
-        "  if (exec 3</dev/tty) 2>/dev/null; then echo tty; else echo none; fi; } > '" report-file "'\n"
+        "echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS $SSH_ASKPASS_REQUIRE\" > '" report-file "'\n"
         "exit 1\n"))
     (chmod script #o755)
     (putenv "GIT_SSH_COMMAND" script)
     (check (plugins-test:raised-message
              (lambda () (plugins:install! '(use-plugin sessioned (git "ssh://example.invalid/sessioned"))))))
-    (let ([lines (call-with-input-file report-file (lambda (p) (list (get-line p) (get-line p))))]
-          [session (call-with-input-file (format "/proc/~a/stat" (get-process-id))
-                     (lambda (p)
-                       (let skip () (unless (char=? (read-char p) #\)) (skip)))
-                       (let* ([state (read p)] [parent (read p)] [group (read p)] [session (read p)])
-                         (number->string session))))])
-      (check (not (equal? session (car lines))))
-      (check-equal? "none" (cadr lines)))))
+    (check-equal? "0 false force" (call-with-input-file report-file get-line))))
 
 (test "a local plugin is its author's working tree, built only by tuna --install"
   (let ([home (plugins-test:scenario "local-build")] [folder (plugins-test:home-path "work" "epsilon")])

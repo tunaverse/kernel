@@ -7,6 +7,7 @@
     repository-commit
     branch-commit
     repository-tree
+    repository-file
     repository-listing
     commit-contains?
     first-commit-changing
@@ -128,6 +129,13 @@
       (and (eqv? status 0)
            (let ([id (trimmed output)])
              (and (git-succeeds? "-C" (repository-path store url) "cat-file" "-e" (string-append id "^{tree}")) id)))))
+
+  ;; A file read from the clone, so a plugin skipped on this system is
+  ;; never taken out and built.
+  (define (repository-file store url tree path)
+    (let ([bare (repository-path store url)] [object (format "~a:~a" tree path)])
+      (and (git-succeeds? "-C" bare "cat-file" "-e" object)
+           (git-output 'use-plugin url "-C" bare "cat-file" "blob" object))))
 
   (define (repository-listing who store url commit extensions)
     (let ([trees (make-hashtable string-hash string=?)] [mains (make-hashtable string-hash string=?)])

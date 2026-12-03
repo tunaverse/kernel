@@ -68,9 +68,12 @@
 (define (succeeds-in-scratch-folder? commands)
   (succeeds? (string-append "d=$(mktemp -d) && cd \"$d\" && (" commands "); s=$?; cd / && rm -rf \"$d\"; exit $s")))
 
-(define (linux?)
-  (let* ([machine (symbol->string (machine-type))] [n (string-length machine)])
-    (and (> n 2) (string=? (substring machine (- n 2) n) "le"))))
+(define (machine-ends-with? suffix)
+  (let* ([machine (symbol->string (machine-type))] [n (string-length machine)] [m (string-length suffix)])
+    (and (> n m) (string=? (substring machine (- n m) n) suffix))))
+
+(define (linux?) (machine-ends-with? "le"))
+(define (macos?) (machine-ends-with? "osx"))
 
 (let ([found (call-with-values scheme-version-number list)])
   (unless (and (at-least? found chez-floor) (threaded?))
@@ -94,6 +97,16 @@
       (string-append "Set SCHEME to the scheme of an installed Chez Scheme " (version->string chez-floor)
         " or later; make looks for its files beside it and in ../lib/csvVERSION/MACHINE."))))
 
+;; make links the files of the folder it found, so a scheme of another
+;; machine type would build a program that cannot load its own boot files.
+(let* ([arguments (command-line-arguments)]
+       [dir (and (pair? arguments) (car arguments))])
+  (when dir
+    (let ([folder-machine (path-last dir)] [machine (symbol->string (machine-type))])
+      (unless (string=? folder-machine machine)
+        (fail! "Chez Scheme's machine type" folder-machine machine
+          (string-append "Set SCHEME to the scheme whose development files are in " dir "."))))))
+
 (when (linux?)
   (let ([found (begin
                  (load-shared-object #f)
@@ -111,25 +124,25 @@
 (define cc? (present? "cc"))
 
 (unless cc?
-  (fail! "cc" #f "none" "Install a C compiler, such as gcc or clang, as cc."))
+  (fail! "cc" #f "none"
+    (if (macos?)
+        "Install Xcode's command-line tools: xcode-select --install."
+        "Install a C compiler, such as gcc or clang, as cc.")))
 
-(cond
-  [(not (present? "ld")) (fail! "GNU ld" #f "none" "Install GNU binutils.")]
-  [(not (succeeds-in-scratch-folder? "printf x > f && ld -r -b binary -z noexecstack -o f.o f"))
-   (fail! "GNU ld" #f "an ld that cannot link a file with -r -b binary" "Install GNU binutils.")])
-
-;; Without cc, whether libtinfo links cannot be told.
-(when (and cc?
-           (not (succeeds-in-scratch-folder?
-                  "printf 'int main(void) { return 0; }\\n' > t.c && cc -o t t.c -ltinfo")))
-  (fail! "libtinfo development files" #f "none: cc cannot link -ltinfo"
-    "Install ncurses's development package, such as libncurses-dev or ncurses-devel."))
-
-(unless (present? "setsid")
-  (fail! "setsid" #f "none" "Install util-linux."))
-
-(unless (succeeds? "env -C / /bin/sh -c :")
-  (fail! "env -C" #f (if (present? "env") "an env without -C" "none") "Install GNU coreutils 8.28 or later."))
+;; Without cc, what it assembles and links cannot be told.
+(when cc?
+  (unless (succeeds-in-scratch-folder? "printf x > f && printf '.incbin \"f\"\\n' > t.S && cc -c -I . -o t.o t.S")
+    (fail! "an assembler" #f "a cc that cannot assemble .incbin"
+      (if (macos?) "Install Xcode's command-line tools: xcode-select --install." "Install GNU binutils or clang.")))
+  (if (macos?)
+      (unless (succeeds-in-scratch-folder?
+                "printf 'int main(void) { return 0; }\\n' > t.c && cc -o t t.c -lncurses -liconv")
+        (fail! "ncurses and iconv" #f "none: cc cannot link -lncurses -liconv"
+          "Install Xcode's command-line tools: xcode-select --install."))
+      (unless (succeeds-in-scratch-folder?
+                "printf 'int main(void) { return 0; }\\n' > t.c && cc -o t t.c -ltinfo")
+        (fail! "libtinfo development files" #f "none: cc cannot link -ltinfo"
+          "Install ncurses's development package, such as libncurses-dev or ncurses-devel."))))
 
 (unless (present? "tar")
   (fail! "tar" #f "none" "Install tar."))

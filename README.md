@@ -10,7 +10,9 @@ curl -fsSL https://raw.githubusercontent.com/jaybonthius/tuna/main/install.sh | 
 
 ## Requirements
 
-Linux, glibc 2.34, threaded Chez Scheme 10.4.1 or later, git 2.3, a C compiler, make, GNU ld, setsid, libtinfo development files.
+Linux, glibc 2.34, threaded Chez Scheme 10.4.1 or later, git 2.3, a C compiler, make, libtinfo development files.
+
+macOS, Xcode command-line tools, threaded Chez Scheme 10.4.1 or later, git 2.3, make.
 
 Optional; a plugin also needs what its imports need; the install loads all but test-browser and system-processes:
 
@@ -26,5 +28,5 @@ Optional; a plugin also needs what its imports need; the install loads all but t
 | search | libpcre2-8 |
 | test-browser | Chromium |
 | voice | CMake 3.18, a C++17 compiler |
-| web | CMake 3.13, pkg-config, OpenSSL, zlib, brotli and zstd development files; Chrome 123, Firefox 121 or Safari 17.5 |
+| web | CMake 3.13, pkg-config, OpenSSL, zlib, brotli and zstd development files (macOS: Homebrew's cmake, pkg-config, openssl, brotli, zstd); Chrome 123, Firefox 121 or Safari 17.5 |
 | language plugins | the language server each README names |

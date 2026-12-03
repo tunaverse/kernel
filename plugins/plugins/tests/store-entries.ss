@@ -37,3 +37,21 @@
     (check-equal? (list folder) called)
     (check-equal? #f (file-exists? folder))
     (check-equal? #f (entry-built? folder))))
+
+(define c-umask (foreign-procedure "umask" (int) int))
+(define c-fcntl (foreign-procedure (__varargs_after 2) "fcntl" (int int int) int))
+(define f-getfd 1)
+(define fd-cloexec 1)
+
+(test "a lock file is made with mode 644, its descriptor is close-on-exec, and a second try gets no lock"
+  (let* ([path (string-append (getenv "HOME") "/entries/mode.lock")]
+         [fd (let ([old (c-umask 0)])
+               (dynamic-wind void (lambda () (lock-file! path 'exclusive)) (lambda () (c-umask old))))])
+    (check-equal? #o644 (fxand #o777 (get-mode path)))
+    (check-equal? fd-cloexec (fxand fd-cloexec (c-fcntl fd f-getfd 0)))
+    (check-equal? #f (try-lock-file! path 'exclusive))
+    (check-equal? #f (try-lock-file! path 'shared))
+    (unlock-file! fd)
+    (let ([again (try-lock-file! path 'exclusive)])
+      (check (fixnum? again))
+      (unlock-file! again))))

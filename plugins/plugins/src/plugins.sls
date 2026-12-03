@@ -1,6 +1,6 @@
 #!tuna
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
-        (plugins store) (plugins locks) (plugins process)
+        (plugins store) (plugins locks) (plugins process) (plugins system)
         (only (tuna version) tuna-version)
         (only (lang language) call-with-library-lock))
 
@@ -13,7 +13,7 @@
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
-                  store-folder compiled-folder-of source-names-in-order)
+                  store-folder compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -454,12 +454,14 @@
     (let ([o (hashtable-ref origins name #f)])
       (unless (loaded-origin? o)
         (hashtable-delete! origins name)
+        (hashtable-clear! skip-causes)
         (let-values ([(names imports) (hashtable-entries visited)])
           (vector-for-each (lambda (n) (when (eq? (car n) name) (hashtable-delete! visited n))) names)))))
 
   (define (forget-origins!)
     (hashtable-clear! source-commits)
     (hashtable-clear! visited)
+    (hashtable-clear! skip-causes)
     (for-each forget-origin! (vector->list (hashtable-keys origins)))
     (set! reached-order (filter (lambda (name) (hashtable-contains? origins name)) reached-order)))
 
@@ -471,6 +473,7 @@
       (cond
         [(origin? known) known]
         [(pair? known) #f]
+        [(skipped-plugin? known) #f]
         [(eq? known 'none) #f]
         [else
          (guard (c [(not (cancelled? c))
@@ -479,11 +482,130 @@
                     #f])
            (let ([o (find-origin name)])
              (cond
-               [o (install-origin! 'use-plugin o)
-                  (hashtable-set! origins name o)
-                  (note-reached! name why)
-                  o]
-               [else (hashtable-set! origins name 'none) #f])))])))
+               [(not o) (hashtable-set! origins name 'none) #f]
+               [(origin-systems o)
+                => (lambda (systems)
+                     (if (runs-on? systems host-system)
+                         (reach-origin! name why o)
+                         (begin
+                           (hashtable-set! origins name (make-skipped-plugin o systems))
+                           (note-reached! name why)
+                           #f)))]
+               [else (reach-origin! name why o)])))])))
+
+  (define (reach-origin! name why o)
+    (install-origin! 'use-plugin o)
+    (hashtable-set! origins name o)
+    (note-reached! name why)
+    o)
+
+  ;;; Plugins for other systems
+
+  (define-record-type skipped-plugin
+    (nongenerative)
+    (sealed #t)
+    (fields origin systems))
+
+  ;; A plugin for another system is never taken out of its clone, so its
+  ;; line is read there; a built folder is read instead, since a git
+  ;; process per plugin would cost every start.
+  (define (origin-systems o)
+    (let* ([file (string-append (origin-folder o) "/tuna.manifest")]
+           [text (if (and (eq? (origin-kind o) 'git) (not (entry-built? (origin-folder o))))
+                     (call-off-main
+                       (lambda () (repository-file store-root (origin-address o) (origin-tree o) "tuna.manifest")))
+                     (and (file-exists? file) (read-text-file file)))])
+      (let-values ([(lines systems) (read-manifest file text)])
+        systems)))
+
+  (define (declared-skip part)
+    (and (skipped-plugin? (hashtable-ref origins part #f)) part))
+
+  (define skip-causes (make-hashtable equal-hash equal?))
+
+  ;; A module counts as loading while it is asked about, so an import
+  ;; cycle, which only broken code has, ends.
+  (define (skip-cause name)
+    (or (declared-skip (car name))
+        (if (hashtable-contains? skip-causes name)
+            (hashtable-ref skip-causes name #f)
+            (begin
+              (hashtable-set! skip-causes name #f)
+              (let ([cause (exists skip-cause (hashtable-ref visited name '()))])
+                (hashtable-set! skip-causes name cause)
+                cause)))))
+
+  ;; A refusal names the module's own plugin, else the first skipped
+  ;; plugin its imports reach, as a lib/ module is not one.
+  (define (skipped-plugin-of name)
+    (let ([known (hashtable-ref origins (car name) #f)])
+      (if (or (origin? known) (skipped-plugin? known))
+          (car name)
+          (exists (lambda (i) (and (skip-cause i) (skipped-plugin-of i))) (hashtable-ref visited name '())))))
+
+  (define (skip-text name)
+    (let ([declared (skip-cause name)])
+      (and declared
+           (let ([plugin (or (skipped-plugin-of name) declared)]
+                 [systems (skipped-plugin-systems (hashtable-ref origins declared #f))])
+             (if (eq? plugin declared)
+                 (format "~a is not loaded on ~a: it works on ~{~a~^ and ~} only" plugin host-system systems)
+                 (format "~a is not loaded on ~a: it imports ~a, which works on ~{~a~^ and ~} only"
+                   plugin host-system declared systems))))))
+
+  (define (skip-condition who text)
+    (condition (make-error) (make-who-condition who) (make-message-condition text)))
+
+  ;; A plugin every reached module of which is skipped loads nothing, so
+  ;; its libraries are not fetched either.
+  (define (skipped-origin-predicate)
+    (if (not (exists declared-skip reached-order))
+        (lambda (o) #f)
+        (let ([seen (make-eq-hashtable)] [kept (make-eq-hashtable)])
+          (vector-for-each
+            (lambda (name)
+              (let ([part (or (and test-run? (test-base (car name))) (car name))])
+                (hashtable-set! seen part #t)
+                (unless (skip-cause name) (hashtable-set! kept part #t))))
+            (hashtable-keys visited))
+          (lambda (o)
+            (and (hashtable-contains? seen (origin-name o)) (not (hashtable-contains? kept (origin-name o))))))))
+
+  (define (count-text n singular plural)
+    (format "~a ~a" n (if (= n 1) singular plural)))
+
+  (define (report-skips! file-imports)
+    (let ([declared (sort symbol<? (filter declared-skip reached-order))])
+      (unless (null? declared)
+        (let* ([skipped? (skipped-origin-predicate)]
+               [counts (filter values
+                         (list (let ([n (length (filter skipped? (reached-origins)))])
+                                 (and (> n 0) (count-text n "plugin" "plugins")))
+                               (let ([n (length (filter (lambda (names) (exists skip-cause names)) file-imports))])
+                                 (and (> n 0) (count-text n "test file" "test files")))
+                               (let ([n (length (filter (lambda (name) (and (module-file lib-root name) (skip-cause name)))
+                                                        (vector->list (hashtable-keys visited))))])
+                                 (and (> n 0) (count-text n "module of lib/" "modules of lib/")))))])
+          (report-warning-once 'plugins "plugins that do not work on ~a are not loaded: ~{~a~^, ~}~a"
+            host-system declared
+            (if (null? counts)
+                ""
+                (format "; nor what imports them: ~a"
+                  (if (null? (cdr counts))
+                      (car counts)
+                      (format "~{~a~^, ~} and ~a" (list-head counts (- (length counts) 1)) (car (last-pair counts)))))))))))
+
+  ;; A test file's runner asks before it installs anything for the file,
+  ;; so only the walk is made, and the libraries are resolved by the next
+  ;; walk that loads.
+  (define roots-stale? #f)
+
+  (define (file-skip-cause! file)
+    (let ([names (apply append (map form-imports (text-forms (read-text-file file))))])
+      (call-resolving 'plugins:skipped-by
+        (lambda ()
+          (when (walk! names 'test-file) (set! roots-stale? #t))
+          (exists skip-cause names)))))
 
   (define (note-reached! name why)
     (unless (memq name reached-order)
@@ -570,6 +692,7 @@
                          [imports (append (if file (file-imports file) '()) (if base (list (list base)) '()))])
                     (hashtable-set! visited name imports)
                     (loop (append (cdr queue) (map (lambda (i) (cons i `(imported-by ,name))) imports)))))))))
+      (hashtable-clear! skip-causes)
       (fx> (+ (length reached-order) (hashtable-size fixed-tests)) before)))
 
   (define (reach-failure name)
@@ -738,12 +861,16 @@
                (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c)))]))
       (fold-right (lambda (r kept) (if (member r kept) kept (cons r kept))) '() (map cdr requests))))
 
+  ;; A plugin's systems are its own, so its tests' manifest names none.
   (define (requests-of requester folder)
     (guard (c [(not (cancelled? c))
                (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
                '()])
-      (map (lambda (line) (cons line requester))
-           (read-library-requests (string-append folder "/tuna.manifest")))))
+      (let ([file (string-append folder "/tuna.manifest")])
+        (let-values ([(lines systems) (read-manifest file (and (file-exists? file) (read-text-file file)))])
+          (when (and systems (eq? (car requester) 'test-files))
+            (errorf 'use-plugin "~a holds a system line, which only the plugin's own tuna.manifest may" file))
+          (map (lambda (line) (cons line requester)) lines)))))
 
   (define (base-requests)
     (append
@@ -755,7 +882,7 @@
                        (if test-run?
                            (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests"))
                            '())))
-             (reached-origins)))))
+             (remp (skipped-origin-predicate) (reached-origins))))))
 
   (define (request-ids requests)
     (fold-left (lambda (ids r) (if (memq (library-line-id (car r)) ids) ids (append ids (list (library-line-id (car r))))))
@@ -870,7 +997,8 @@
   (define (reach-names! names why)
     (call-resolving 'import
       (lambda ()
-        (when (walk! names why)
+        (when (or (walk! names why) roots-stale?)
+          (set! roots-stale? #f)
           (resolve-libraries!)
           (set-roots!)))))
 
@@ -882,10 +1010,13 @@
       [(and (pair? form) (eq? (car form) 'begin) (list? form)) (apply append (map form-imports (cdr form)))]
       [(plugin-line? form)
        (cons (list (line-name form))
-             (let ([config (line-config form)]) (if config (apply append (map form-imports (cdr config))) '())))]
+             (let ([config (line-config form)])
+               (if (and config (not (skip-cause (list (line-name form)))))
+                   (apply append (map form-imports (cdr config)))
+                   '())))]
       [else '()]))
 
-  (define (read-configuration! extra-names)
+  (define (read-configuration! extra-names file-imports)
     (let ([forms (text-forms (configuration-text))])
       (set! configuration-forms forms)
       (set! configuration-sources (first-lines forms source-line? line-name 'source))
@@ -902,14 +1033,19 @@
           ;; A line's plugin is installed even where lib/ replaces its
           ;; modules, so the replacement is reported.
           (for-each (lambda (line) (plugin-origin! (line-name line) 'configuration)) configuration-lines)
-          ;; A test run loads test-runner, whose tests name the test
+          ;; A line's clause goes with its plugin, so the lines are walked
+          ;; first. A test run loads test-runner, whose tests name the test
           ;; library every test file imports.
-          (walk! (append (apply append (map form-imports forms)) extra-names (if test-run? '((test-runner)) '()))
+          (walk! (map (lambda (line) (list (line-name line))) configuration-lines) 'configuration)
+          (walk! (append (apply append (map form-imports forms)) extra-names (apply append file-imports)
+                         (if test-run? '((test-runner)) '()))
                  'configuration)
+          (set! roots-stale? #f)
           (resolve-libraries!)
           (set-roots!)))
       (write-missing-commits!)
-      (report-sources!)))
+      (report-sources!)
+      (report-skips! file-imports)))
 
   ;; A git line with no commit follows its branch, and gets the commit it
   ;; was installed at, so that init.ss names what runs. Only a commit still
@@ -1117,6 +1253,8 @@
               (let ([failure (reach-failure (list id))])
                 (when failure (raise failure)))
               (unless (hashtable-ref origins id #f) (errorf 'install-plugin! "no source holds ~a" id))
+              (let ([text (skip-text (list id))])
+                (when text (raise (skip-condition 'plugins:install! text))))
               (resolve-libraries!)
               (set-roots!)
               (let ([failure (reach-failure (list id))])
@@ -1150,6 +1288,8 @@
               [addresses (map url-key
                            (append (map (lambda (s) (git-address (line-clause s 'git))) (filter (lambda (s) (line-clause s 'git)) (all-sources)))
                                    (filter values (map origin-address (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins))))
+                                   (filter values (map (lambda (name) (origin-address (skipped-plugin-origin (hashtable-ref origins name #f))))
+                                                       (filter declared-skip reached-order)))
                                    (filter values (map (lambda (id) (library-line-clause (location-line (hashtable-ref library-locations id #f)) 'git))
                                                        (located-libraries)))))]
               [removed 0])
@@ -1494,8 +1634,8 @@
   ;; file's imports may be modules the test writes, so only those found
   ;; are.
   (define (install-everything! files)
-    (let ([file-names (apply append (map (lambda (file) (apply append (map form-imports (text-forms (read-text-file file))))) files))])
-      (read-configuration! file-names)
+    (let ([file-imports (map (lambda (file) (apply append (map form-imports (text-forms (read-text-file file))))) files)])
+      (read-configuration! '() file-imports)
       (for-each build-local! (reached-origins))
       (let ([failed #f])
         (for-each
@@ -1508,14 +1648,15 @@
         (let ([modules (fold-left
                          (lambda (kept name) (if (member name kept) kept (append kept (list name))))
                          '()
-                         (append (map (lambda (id) (list id)) (append fixed-ids '(test-runner)))
-                                 (filter (lambda (name) (not (memq (car name) chez-parts)))
-                                         (apply append (map form-imports configuration-forms)))
-                                 (filter (lambda (name)
-                                           (and (not (memq (car name) chez-parts))
-                                                (let ([source (module-file-of name)]) (and source (tuna-file? source)))))
-                                         (vector->list (hashtable-keys visited)))
-                                 (if test-run? (test-library-names) '())))])
+                         (remp skip-cause
+                           (append (map (lambda (id) (list id)) (append fixed-ids '(test-runner)))
+                                   (filter (lambda (name) (not (memq (car name) chez-parts)))
+                                           (apply append (map form-imports configuration-forms)))
+                                   (filter (lambda (name)
+                                             (and (not (memq (car name) chez-parts))
+                                                  (let ([source (module-file-of name)]) (and source (tuna-file? source)))))
+                                           (vector->list (hashtable-keys visited)))
+                                   (if test-run? (test-library-names) '()))))])
           (for-each
             (lambda (name)
               (unless (reach-failure name)
@@ -1555,7 +1696,7 @@
 (define (reach! names)
   (unless (and (list? names) (for-all (lambda (name) (and (list? name) (for-all symbol? name))) names))
     (assertion-violation 'plugins:reach! "not a list of module names" names))
-  (read-configuration! names))
+  (read-configuration! names '()))
 
 (define (install-all! files)
   (unless (and (list? files) (for-all string? files))
@@ -1566,6 +1707,14 @@
   (or %configuration (assertion-violation 'plugins:configuration-owner "the configuration has not been read")))
 
 (define (installed) (reached-plugins))
+
+;; One configuration serves every system, so a form outside a plugin's
+;; config clause can ask which this is.
+(define system host-system)
+
+(define (skipped-by file)
+  (unless (string? file) (assertion-violation 'plugins:skipped-by "not a string" file))
+  (file-skip-cause! (normal-path file)))
 
 (define (store) (store-folder))
 
@@ -1672,7 +1821,7 @@
 (define (update-all!)
   (call-as-owner '(install)
     (lambda ()
-      (read-configuration! '())
+      (read-configuration! '() '())
       (let ([plan (make-update-all-plan #t)])
         (for-each (lambda (change) (printf "~a\n" change)) (update-plan-changes plan))
         (for-each (lambda (s) (printf "~a comes from ~a, not ~a\n" (source-switch-name s) (source-switch-to s) (source-switch-from s)))
@@ -1712,6 +1861,7 @@
   (let ([names (%top-level-imports form)])
     (reach-names! names 'repl)
     (for-each (lambda (name) (let ([failure (reach-failure name)]) (when failure (raise failure)))) names)
+    (for-each (lambda (name) (let ([text (skip-text name)]) (when text (raise (skip-condition 'import text))))) names)
     (for-each load-module! (filter %tuna-module? names))
     (parameterize ([generate-inspector-information #f])
       (eval form (interaction-environment)))))
@@ -1731,22 +1881,28 @@
     (values)))
 
 (define (eval-form form)
-  (let ([datum (%unwrap form)])
+  (let* ([datum (%unwrap form)]
+         [read-already? (and (equal? (current-owner) %configuration)
+                             (or (and (plugin-line? datum) (configuration-line (cadr datum))) (source-line? datum) (library-line? datum)))])
     ;; The configuration's file was read as data before it ran; a line
     ;; evaluated as the configuration's from elsewhere, or at the REPL, is
     ;; read here.
-    (unless (and (equal? (current-owner) %configuration)
-                 (or (and (plugin-line? datum) (configuration-line (cadr datum))) (source-line? datum) (library-line? datum)))
-      (read-repl-form! datum))
+    (unless read-already? (read-repl-form! datum))
     (raise-line-failure datum)
     (cond
       [(or (library-line? datum) (source-line? datum)) (void)]
       [(plugin-line? datum)
-       (%evaluate `(import (,(cadr datum))))
-       (let ([config (assq 'config (cddr datum))])
-         (when config
-           (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
-                     (cdr (%parts (car (last-pair (%parts form))))))))]
+       (let ([name (list (cadr datum))])
+         (reach-names! (list name) 'repl)
+         (cond
+           ;; The configuration's start reported every plugin it skips, once.
+           [(skip-text name) => (lambda (text) (unless read-already? (report-warning 'use-plugin text)))]
+           [else
+            (%evaluate `(import ,name))
+            (let ([config (assq 'config (cddr datum))])
+              (when config
+                (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
+                          (cdr (%parts (car (last-pair (%parts form))))))))]))]
       [else (%evaluate form)])))
 
 (define (%eval-config-form form)
@@ -1821,7 +1977,7 @@
     (lambda ()
       (call-reporting #f
         (lambda ()
-          (read-configuration! '())
+          (read-configuration! '() '())
           (let ([file (%configuration-file)])
             (when (file-exists? file)
               (%read-annotated-forms file
