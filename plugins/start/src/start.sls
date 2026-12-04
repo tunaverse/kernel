@@ -57,6 +57,8 @@
                         other plugin and source that is not pinned, check the result as --install does, write it
                         into the configuration, and exit
   --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
+  --affected=BASE       with --test, skip each plugin's test file that reaches no plugin changed since the merge
+                        base of BASE and HEAD
   --test-file=FILE      run one test file in this Tuna
   --remote [FLAG]... [EXPR]...
                         evaluate EXPR, or standard input, in the running Tuna that TUNA_SOCKET or --to=PID
@@ -122,7 +124,11 @@ modules and the libraries its tests name, as a test run does, to a Tuna a test s
         [(member "--update" arguments)
          (%spawn-exiting (lambda () (exit (if (plugins:update-all!) 0 1))))]
         [(member "--test" arguments)
-         => (lambda (tail) (%spawn-exiting (lambda () (exit (if ((%test-runner 'test-runner:run-paths) (cdr tail)) 0 1)))))]
+         => (lambda (tail)
+              (let ([paths (remp (lambda (a) (string-prefix? "--affected=" a)) (cdr tail))]
+                    [base (%flag-value "--affected=" arguments)])
+                (%spawn-exiting
+                  (lambda () (exit (if ((%test-runner 'test-runner:run-paths) paths base) 0 1))))))]
         [(%flag-value "--test-file=" arguments)
          => (lambda (file)
               (%spawn-exiting

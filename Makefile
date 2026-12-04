@@ -40,8 +40,25 @@ test-core: exe
 	CC='$(CC)' sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
 	build/bin/tuna --test tests
 
+# Every test runs on the kernel, its build, its CI and the plugins the
+# program carries, whether or not its imports name them, so with BASE a
+# change to any of these runs every plugin test. tests/ is the kernel's, which
+# test-core runs whole. Git drops a path an excluding pathspec matches,
+# so the carried plugins are asked for apart.
+OUTSIDE_PLUGINS := . ':!plugins' ':!tests' ':!README.md' ':!.gitignore' ':!init.example.ss'
+
 test-plugins: exe
+ifeq ($(BASE),)
 	build/bin/tuna --test plugins/*
+else
+	@base=$$(git merge-base '$(BASE)' HEAD) || exit 1; \
+	changed() { git diff --no-renames --name-only "$$base" -- "$$@"; git ls-files --others --exclude-standard -- "$$@"; }; \
+	all=$$( { changed $(OUTSIDE_PLUGINS); changed $(addprefix plugins/,$(SHIPPED)); } | head -n 1); \
+	if [ -n "$$all" ]; then \
+	  echo "every plugin test: $$all changed since $(BASE)"; exec build/bin/tuna --test plugins/*; \
+	fi; \
+	exec build/bin/tuna --test --affected='$(BASE)' plugins/*
+endif
 
 # Not part of test, since it builds Tuna a second time.
 check-rebuild: exe

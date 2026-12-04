@@ -13,7 +13,7 @@
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
-                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause!)
+                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -326,6 +326,16 @@
 
   (define (holds-locally? folder name) (and (module-file (string-append folder "/src") (list name)) #t))
 
+  ;; Agrees with repository-listing, which finds a git source's plugins by
+  ;; the same rule.
+  (define (folder-path-plugin folder path)
+    (and (string=? (path-first path) "plugins")
+         (let* ([rest (path-rest path)]
+                [name (if (string=? (path-first rest) "") rest (path-first rest))])
+           (and (not (string=? name ""))
+                (holds-locally? (format "~a/plugins/~a" folder name) (string->symbol name))
+                (string->symbol name)))))
+
   ;; Whether a source holds a plugin is read at the commit the plugin
   ;; would run at, its line's own, else the source's, so a line can take a
   ;; plugin a later commit adds.
@@ -604,10 +614,12 @@
   ;; walk that loads.
   (define roots-stale? #f)
 
+  (define (file-form-imports file) (apply append (map form-imports (text-forms (read-text-file file)))))
+
   ;; The file's Tuna finds its lib/ modules in lib, not in this Tuna's
   ;; lib/, so they are walked apart and never enter the shared walk.
   (define (file-skip-cause! file lib)
-    (let ([names (apply append (map form-imports (text-forms (read-text-file file))))]
+    (let ([names (file-form-imports file)]
           [lib-imports (make-hashtable equal-hash equal?)])
       (let gather ([queue names])
         (unless (null? queue)
@@ -632,6 +644,29 @@
           (lambda ()
             (when (walk! outside 'test-file) (set! roots-stale? #t))
             (exists cause names))))))
+
+  ;; The walk's names are shared by every file asked about, and hold
+  ;; libraries, Chez's parts and test modules too, so only the plugins
+  ;; this file's own imports lead to count. A plugin that failed to
+  ;; install, as one a change broke, is still one.
+  (define (file-reached-plugins file)
+    (let ([names (filter module-name? (file-form-imports file))])
+      (call-resolving 'plugins:reached-by
+        (lambda ()
+          (when (walk! names 'test-file) (set! roots-stale? #t))
+          (let ([seen (make-hashtable equal-hash equal?)] [found (make-eq-hashtable)])
+            (let loop ([queue names])
+              (cond
+                [(null? queue) (void)]
+                [(hashtable-contains? seen (car queue)) (loop (cdr queue))]
+                [else
+                 (let ([name (car queue)])
+                   (hashtable-set! seen name #t)
+                   (when (or (memq (car name) fixed-ids)
+                             (let ([known (hashtable-ref origins (car name) #f)]) (and known (not (eq? known 'none)))))
+                     (hashtable-set! found (car name) #t))
+                   (loop (append (hashtable-ref visited name '()) (cdr queue))))]))
+            (sort symbol<? (vector->list (hashtable-keys found))))))))
 
   (define (note-reached! name why)
     (unless (memq name reached-order)
@@ -1829,6 +1864,16 @@
   (unless (string? file) (assertion-violation 'plugins:skipped-by "not a string" file))
   (unless (or (not lib) (string? lib)) (assertion-violation 'plugins:skipped-by "neither a string nor #f" lib))
   (file-skip-cause! (normal-path file) (and lib (normal-path lib))))
+
+(define (path-plugin folder path)
+  (unless (string? folder) (assertion-violation 'plugins:path-plugin "not a string" folder))
+  (unless (and (string? path) (not (path-absolute? path)))
+    (assertion-violation 'plugins:path-plugin "not a relative path" path))
+  (folder-path-plugin (normal-path folder) path))
+
+(define (reached-by file)
+  (unless (string? file) (assertion-violation 'plugins:reached-by "not a string" file))
+  (file-reached-plugins (normal-path file)))
 
 (define (store) (store-folder))
 

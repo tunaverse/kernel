@@ -190,6 +190,57 @@ run ${MAKE:-make} -s -C "$source" build SCHEME="$dir/not-chez"
 [ "$status" != 0 ] || fail "make build passed"
 expect "Tuna needs threaded Chez Scheme 10.4.1 or later; SCHEME=$dir/not-chez is not it."
 
+# A copy of the Makefile in a repository of its own, with a tuna that
+# prints how it was called, so only the choice the Makefile makes runs.
+repo=$dir/repo
+mkdir -p "$repo/build/bin" "$repo/src" "$repo/tests" "$repo/plugins/kept/src" "$repo/plugins/start/src"
+cp Makefile .gitignore "$repo/"
+fake "$repo/build/bin/tuna" 'echo "tuna $*"'
+for file in src/kernel.sls tests/kernel.ss plugins/kept/src/kept.sls plugins/start/src/start.sls README.md; do
+  echo "; $file" > "$repo/$file"
+done
+in_repo() { git -C "$repo" -c user.name=Tuna -c user.email=tuna@example.org -c commit.gpgsign=false "$@"; }
+in_repo init -q -b main
+in_repo add -A
+in_repo commit -q -m main
+in_repo checkout -q -b change
+make_plugins() {
+  run env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS ${MAKE:-make} -s -C "$repo" -o exe test-plugins SCHEME="$scheme" "$@"
+}
+
+case="make test-plugins without BASE runs every plugin test"
+echo changed >> "$repo/src/kernel.sls"
+make_plugins
+expect_status 0
+grep -qxF "tuna --test plugins/kept plugins/start" "$dir/out" || fail "not every plugin test: $(cat "$dir/out")"
+
+case="make test-plugins with BASE runs every plugin test after a change to the kernel, and says why"
+make_plugins BASE=main
+expect_status 0
+expect "every plugin test: src/kernel.sls changed since main"
+grep -qxF "tuna --test plugins/kept plugins/start" "$dir/out" || fail "not every plugin test: $(cat "$dir/out")"
+in_repo checkout -q -- src
+
+case="make test-plugins with BASE runs every plugin test after a new file in a plugin the program carries"
+echo new > "$repo/plugins/start/new.ss"
+make_plugins BASE=main
+expect "every plugin test: plugins/start/new.ss changed since main"
+rm "$repo/plugins/start/new.ss"
+
+case="make test-plugins with BASE runs the affected tests after a committed change to a plugin, the kernel's tests and the README"
+for file in plugins/kept/src/kept.sls tests/kernel.ss README.md; do echo changed >> "$repo/$file"; done
+in_repo commit -q -a -m change
+make_plugins BASE=main
+expect_status 0
+grep -qxF "tuna --test --affected=main plugins/kept plugins/start" "$dir/out" || fail "not the affected tests: $(cat "$dir/out")"
+[ "$(wc -l < "$dir/out")" = 1 ] || fail "printed more than the call: $(cat "$dir/out")"
+
+case="make test-plugins with a BASE git does not know fails with git's message"
+make_plugins BASE=no-such-base
+[ "$status" != 0 ] || fail "make passed"
+expect "no-such-base"
+grep -q "^tuna" "$dir/out" && fail "ran tuna: $(cat "$dir/out")"
+
 case="install.sh without git, make or scheme"
 bare_path "$dir/bare"
 run env -u SCHEME HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh

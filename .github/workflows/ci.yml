@@ -20,6 +20,10 @@ on:
       floor:
         type: boolean
         default: true
+      # A branch runs only the plugin tests its changes reach otherwise.
+      all_plugin_tests:
+        type: boolean
+        default: false
 permissions:
   contents: read
 # A newer run on a ref makes the older one's result moot.
@@ -152,10 +156,11 @@ jobs:
       - name: Core tests
         run: make test-core SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
       # A failed core test would otherwise hide every plugin's results;
-      # the job still fails with the core step.
+      # the job still fails with the core step. Main and the nightly run
+      # every plugin test, so what a branch's selection misses fails there.
       - name: Plugin tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make test-plugins SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
+        run: make test-plugins SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme" ${{ github.ref != 'refs/heads/main' && !inputs.all_plugin_tests && 'BASE=origin/main' || '' }}
       - name: Save store
         if: always() && steps.store.outputs.cache-matched-key == ''
         uses: actions/cache/save@v6

@@ -5,14 +5,23 @@
 (define %parallel 4)
 (define %limit-seconds 120)
 
-(define (run-paths paths)
-  (unless (and (list? paths) (for-all string? paths))
-    (assertion-violation 'test-runner:run-paths "not a list of strings" paths))
+(define run-paths
+  (case-lambda
+    [(paths) (run-paths paths #f)]
+    [(paths base)
+     (unless (and (list? paths) (for-all string? paths))
+       (assertion-violation 'test-runner:run-paths "not a list of strings" paths))
+     (unless (or (not base) (string? base))
+       (assertion-violation 'test-runner:run-paths "neither a string nor #f" base))
+     (%run-paths paths base)]))
+
+(define (%run-paths paths base)
   (let ([found (map (lambda (path) (cons path (%path-files (%from-running path)))) paths)])
     (for-each
       (lambda (entry) (unless (cdr entry) (printf "FAIL ~a: not a test file or a folder\n" (car entry))))
       found)
-    (let-values ([(skipped queue) (%partition-skipped (apply append (map (lambda (entry) (or (cdr entry) '())) found)))])
+    (let*-values ([(skipped runnable) (%partition-skipped (apply append (map (lambda (entry) (or (cdr entry) '())) found)))]
+                  [(queue) (if base (%affected-files base runnable) runnable)])
       (let* ([start (current-time 'time-monotonic)]
              [root (format "~a/tuna-test-~a" (%real-temporary-folder) (get-process-id))]
              [count 0]
@@ -20,7 +29,8 @@
              [skips '()]
              [files-skipped 0]
              [passed? (and (for-all (lambda (entry) (and (cdr entry) #t)) found)
-                           (begin (delete-tree root) (%install-for (map normal-path queue) root)))])
+                           (or (null? queue)
+                               (begin (delete-tree root) (%install-for (map normal-path queue) root))))])
         (for-each join
           (map (lambda (i)
                  (spawn-task
@@ -101,8 +111,7 @@
 (define %shared-folders #f)
 
 (define (%install-for files root)
-  (let* ([trees (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
-                            '() files)]
+  (let* ([trees (%working-trees files)]
          [configuration (string-append (path-parent (plugins:configuration-file)) "/tests/"
                           (number->string (equal-hash trees) 16) ".ss")])
     (set! %shared-folders
@@ -184,9 +193,95 @@
 (define (%partition-skipped files)
   (for-each
     (lambda (tree) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form (%source-line tree)))))
-    (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
-                '() (map normal-path files)))
+    (%working-trees (map normal-path files)))
   (partition (lambda (file) (plugins:skipped-by file (%lib-to-copy (normal-path file)))) files))
+
+(define (%working-trees files)
+  (fold-right (lambda (file trees) (let ([tree (%working-tree file)]) (if (member tree trees) trees (cons tree trees))))
+              '() files))
+
+;; A test file in no plugin's folder, such as a repository's own tests/,
+;; has no plugin to tell it by, so it always runs.
+(define (%affected-files base files)
+  (let ([changes (map (lambda (tree) (cons tree (%changes tree base))) (%working-trees (map normal-path files)))]
+        [launched (make-hashtable string-hash string=?)])
+    (define (launched-reach tests)
+      (or (hashtable-ref launched tests #f)
+          (let ([reach (apply append (map plugins:reached-by (%launched-files tests)))])
+            (hashtable-set! launched tests reach)
+            reach)))
+    (define (affected? file)
+      (let* ([own (%tests-plugin file)]
+             [changed (%change-plugins (cdr (assoc (%working-tree file) changes)))]
+             [any-changed? (lambda (names) (exists (lambda (name) (memq name changed)) names))])
+        (or (not own)
+            (memq own changed)
+            (any-changed? (plugins:reached-by file))
+            (any-changed? (launched-reach (path-parent file))))))
+    (let ([selected (filter (lambda (file) (affected? (normal-path file))) files)]
+          [outside (apply + (map (lambda (change) (%change-outside (cdr change))) changes))])
+      (printf "~a of ~a ~a affected by ~a~a~a\n" (length selected) (length files)
+        (if (= (length files) 1) "test file" "test files") base
+        (if (null? changes) "" (format " (merge base ~{~a~^, ~})" (map (lambda (change) (%change-commit (cdr change))) changes)))
+        (case outside
+          [(0) ""]
+          [(1) "; 1 changed path is in no plugin"]
+          [else (format "; ~a changed paths are in no plugin" outside)]))
+      (flush-output-port (current-output-port))
+      selected)))
+
+(define-record-type (%change %make-change %change?)
+  (nongenerative)
+  (sealed #t)
+  (fields commit plugins outside))
+
+;; Uncommitted and untracked files count, so a run before a commit tests
+;; what the commit will hold. A rename is listed as both its paths, so
+;; the plugin that lost the file changes too.
+(define (%changes tree base)
+  (let* ([commit (%without-final-newline (%git tree (list "merge-base" base "HEAD")))]
+         [paths (append (%nul-separated (%git tree (list "diff" "--no-renames" "--name-only" "--relative" "-z" commit)))
+                        (%nul-separated (%git tree '("ls-files" "--others" "--exclude-standard" "-z"))))]
+         [owners (map (lambda (path) (plugins:path-plugin tree path)) paths)])
+    (%make-change commit
+      (fold-right (lambda (owner names) (if (or (not owner) (memq owner names)) names (cons owner names))) '() owners)
+      (length (filter not owners)))))
+
+(define (%relative-path folder path)
+  (substring path (fx+ (string-length folder) 1) (string-length path)))
+
+;; A shallow clone has no merge base, and git then says nothing.
+(define (%git tree arguments)
+  (let-values ([(status output errors) (run-program-apart "git" (cons* "-C" tree arguments))])
+    (unless (eqv? status 0)
+      (errorf 'test-runner:run-paths "git ~{~a~^ ~} exited with status ~a in ~a~a" arguments status tree
+        (if (string=? errors "") "" (string-append ": " (%without-final-newline errors)))))
+    output))
+
+(define (%without-final-newline s)
+  (let ([n (string-length s)])
+    (if (and (fx> n 0) (char=? (string-ref s (fx- n 1)) #\newline)) (substring s 0 (fx- n 1)) s)))
+
+(define (%nul-separated s)
+  (let loop ([start 0] [i 0] [parts '()])
+    (cond
+      [(fx= i (string-length s)) (reverse (if (fx= start i) parts (cons (substring s start i) parts)))]
+      [(char=? (string-ref s i) #\nul) (loop (fx+ i 1) (fx+ i 1) (cons (substring s start i) parts))]
+      [else (loop start (fx+ i 1) parts)])))
+
+;; A plugin's files in folders under its tests/ are run by the Tunas its
+;; tests launch, which no test's imports name, and which test launches
+;; which is not known, so each counts for every test of the plugin.
+(define (%launched-files tests)
+  (let walk ([folder tests])
+    (apply append
+      (map (lambda (entry)
+             (let ([path (string-append folder "/" entry)])
+               (cond
+                 [(file-directory? path #f) (if (string=? path (string-append tests "/lib")) '() (walk path))]
+                 [(and (not (string=? folder tests)) (file-regular? path #f) (string=? (path-extension path) "ss")) (list path)]
+                 [else '()])))
+           (sort string<? (directory-list folder))))))
 
 ;; Files in folders under tests/ are run only by the tests that launch
 ;; them, so a path names a test file only when it sits directly in tests/.
@@ -296,18 +391,12 @@
 ;; The kernel's tests use theirs as the user's lib/ modules, so those are
 ;; copied there.
 (define (%lib-to-copy file)
-  (let ([tests (%tests-folder file)])
-    (and (not (%plugin-of (path-parent tests)))
-         (string-append tests "/lib"))))
+  (and (not (%tests-plugin file))
+       (string-append (%tests-folder file) "/lib")))
 
-;; Tuna's own tree holds src/tuna.sls, so a checkout of it in a folder
-;; named tuna would look like a plugin of that name; (tuna) is the
-;; kernel's and never a plugin's.
-(define (%plugin-of folder)
-  (let ([name (path-last folder)])
-    (and (not (string=? name "tuna"))
-         (file-regular? (format "~a/src/~a.sls" folder name))
-         (string->symbol name))))
+(define (%tests-plugin file)
+  (let ([tree (%working-tree file)])
+    (plugins:path-plugin tree (%relative-path tree (%tests-folder file)))))
 
 ;; Nothing of the user's that would change what a test does reaches the
 ;; program: no configuration, no saved data, no git settings; it shares
@@ -465,7 +554,7 @@
 ;; (repl), are not the file's.
 (define (%owner-name file)
   (let* ([tests (%tests-folder file)]
-         [plugin (or (%plugin-of (path-parent tests)) 'tuna)])
+         [plugin (or (%tests-plugin file) 'tuna)])
     (let loop ([path (path-root file)] [parts '()])
       (if (string=? path tests)
           `(test-file ,plugin ,@parts)
