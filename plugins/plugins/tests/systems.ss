@@ -120,7 +120,7 @@
 
 (test "the plugins whose own code works on Linux only say so, and no other plugin names a system"
   (let ([plugins (string-append tree "/plugins")])
-    (check-equal? '(ansi-colors file-watch machine markdown search sensors server system-processes terminal test-browser treesit voice)
+    (check-equal? '(machine sensors system-processes test-browser voice)
       (sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
         (filter (lambda (name)
                   (let ([file (format "~a/~a/tuna.manifest" plugins name)])

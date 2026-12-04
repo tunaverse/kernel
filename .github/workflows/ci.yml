@@ -35,7 +35,9 @@ jobs:
     # A matrix include for a name the list leaves out would add that leg
     # back, so the runner is looked up by name.
     runs-on: ${{ fromJSON('{"linux-x86-64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"macos-26","macos-x86-64":"macos-26-intel"}')[matrix.name] }}
-    timeout-minutes: 45
+    # The Intel Mac's plugin tests took 26 min in one run and more than 40
+    # in the next.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -62,19 +64,22 @@ jobs:
             # Ubuntu 24.04 keeps Chromium's sandbox from making the user
             # namespaces it needs.
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            z=0.16.0
-            a=$(uname -m)
-            sudo mkdir /opt/zig
-            curl -fsSL "https://ziglang.org/download/$z/zig-$a-linux-$z.tar.xz" | sudo tar xJ --strip-components=1 -C /opt/zig
-            sudo ln -s /opt/zig/zig /usr/local/bin/zig
+            os=linux
           else
             # What the README asks of a Mac user, and no more, so CI fails
             # where a user's install would.
-            brew install cmake pkgconf openssl@3 brotli zstd
+            brew install cmake pkgconf openssl@3 brotli zstd pcre2
             # macOS's loopback answers only 127.0.0.1, and web's proxy tests
             # listen on and connect from another loopback address.
             sudo ifconfig lo0 alias 127.0.0.2 up
+            os=macos
           fi
+          z=0.16.0
+          a=$(uname -m)
+          a=${a/arm64/aarch64}
+          sudo mkdir /opt/zig
+          curl -fsSL "https://ziglang.org/download/$z/zig-$a-$os-$z.tar.xz" | sudo tar xJ --strip-components=1 -C /opt/zig
+          sudo ln -s /opt/zig/zig /usr/local/bin/zig
       # The Arm image has no Chrome and no Chromium.
       - name: Chromium
         if: matrix.name == 'linux-arm64'
@@ -87,7 +92,9 @@ jobs:
       # The programs that tests of the terminal, grep, difftastic and lsp
       # plugins run, at the versions those tests pass with. Ubuntu's fish
       # is 3.7, which the terminal plugin's integration does not mark
-      # input in; the terminal plugin does not load on macOS.
+      # input in. Homebrew pins no version, so the Macs get the day's bash
+      # and fish; macOS's own bash is 3.2, older than the integration
+      # needs.
       - name: Test programs
         run: |
           mkdir -p ~/.local/bin
@@ -97,7 +104,7 @@ jobs:
             curl -fsSL "https://github.com/Wilfred/difftastic/releases/download/0.68.0/difft-$a-unknown-linux-gnu.tar.gz" | tar xz -C ~/.local/bin difft
             curl -fsSL "https://github.com/fish-shell/fish-shell/releases/download/4.6.0/fish-4.6.0-linux-$a.tar.xz" | tar xJ -C ~/.local/bin fish
           else
-            brew install ripgrep
+            brew install ripgrep bash fish
             curl -fsSL "https://github.com/Wilfred/difftastic/releases/download/0.68.0/difft-${a/arm64/aarch64}-apple-darwin.tar.gz" | tar xz -C ~/.local/bin difft
           fi
           python3 -m venv ~/python-servers
