@@ -115,7 +115,7 @@ expect "Chez Scheme's development files needed"
 case="old and missing tools"
 bare_path "$dir/old"
 fake "$dir/old/git" 'echo "git version 2.1.4"'
-run env PATH="$dir/old" "$scheme" -q --script check.ss $chez_dir
+run env -u CC PATH="$dir/old" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
 expect "git needed 2.3, found 2.1.4."
 expect "cc needed, found none."
@@ -133,16 +133,56 @@ fake "$dir/cc/cc" 'for a in "$@"; do
     *.S) echo "unknown directive .incbin" >&2; exit 1 ;;
   esac
 done
-exec '"$(command -v cc)"' "$@"'
-run env PATH="$dir/cc" "$scheme" -q --script check.ss $chez_dir
+exec '"$(command -v "${CC:-cc}")"' "$@"'
+run env -u CC PATH="$dir/cc" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
 if [ "$system" = Darwin ]; then
-  expect "ncurses and iconv needed, found none: cc cannot link -lncurses -liconv."
+  expect "ncurses and iconv needed, found none: $dir/cc/cc ("
+  expect ") cannot link -lncurses -liconv."
 else
-  expect "libtinfo development files needed, found none: cc cannot link -ltinfo."
+  expect "libtinfo development files needed, found none: $dir/cc/cc ("
+  expect ") cannot link -ltinfo."
 fi
-expect "an assembler needed, found a cc that cannot assemble .incbin."
+expect "an assembler needed, found $dir/cc/cc ("
+expect "), which cannot assemble .incbin."
 [ "$(grep -c "needed" "$dir/out")" = 2 ] || fail "not two failures: $(cat "$dir/out")"
+
+# As Nix's GCC on macOS, which does not search the macOS SDK.
+case="a cc first on PATH that is not Apple's and links nothing"
+mkdir "$dir/other"
+fake "$dir/other/cc" 'if [ "$1" = --version ]; then echo "gcc (GCC) 15.1.0"; exit 0; fi
+echo "ld: library not found" >&2; exit 1'
+run env -u CC PATH="$dir/other:$PATH" "$scheme" -q --script check.ss $chez_dir
+expect_status 1
+if [ "$system" = Darwin ]; then
+  expect "ncurses and iconv needed, found none: $dir/other/cc (gcc (GCC) 15.1.0) cannot link -lncurses -liconv. It is not Apple's compiler, which searches the macOS SDK; set CC to /usr/bin/cc."
+else
+  expect "libtinfo development files needed, found none: $dir/other/cc (gcc (GCC) 15.1.0) cannot link -ltinfo."
+fi
+
+# The inner make is no part of an outer one, whose command-line CC would
+# reach it through MAKEFLAGS.
+case="make takes CC from the environment, else on macOS Apple's /usr/bin/cc, over a cc first on PATH"
+if [ "$system" = Darwin ]; then default_cc=/usr/bin/cc; else default_cc=cc; fi
+for given in unset "" "$dir/other/cc"; do
+  if [ "$given" = unset ]; then
+    run env -u CC -u MAKEFLAGS -u MAKELEVEL -u MFLAGS PATH="$dir/other:$PATH" ${MAKE:-make} -n -C "$source" exe SCHEME="$scheme"
+    used=$default_cc
+  else
+    run env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS CC="$given" PATH="$dir/other:$PATH" ${MAKE:-make} -n -C "$source" exe SCHEME="$scheme"
+    used=${given:-$default_cc}
+  fi
+  expect_status 0
+  expect "CC='$used' $scheme -q --script check.ss"
+  grep -qxF "$used -c -I build/boot -o build/boot/boot-files.o boot/embed.S" "$dir/out" || fail "no line assembles with $used: $(cat "$dir/out")"
+  expect "printf '%s\\n' '$used' > build/bin/c-compiler"
+done
+
+case="a CC that names no program"
+run env CC="$dir/no-such-cc" "$scheme" -q --script check.ss $chez_dir
+expect_status 1
+expect "$dir/no-such-cc needed, found none. Set CC to an installed C compiler, or unset CC."
+[ "$(grep -c "needed" "$dir/out")" = 1 ] || fail "not one failure: $(cat "$dir/out")"
 
 case="a SCHEME that is not Chez"
 fake "$dir/not-chez" 'echo "not-chez: unknown option -q" >&2; exit 2'

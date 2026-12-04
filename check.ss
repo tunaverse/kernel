@@ -121,27 +121,54 @@
     (fail! "git" (version->string git-floor) (if found (version->string found) "none")
       (string-append "Install git " (version->string git-floor) " or later."))))
 
-(define cc? (present? "cc"))
+(define cc
+  (let ([given (getenv "CC")])
+    (if (and given (not (string=? given ""))) given "cc")))
+
+(define cc? (present? cc))
+
+;; The compiler is named with its path and version, since the cc first on
+;; PATH may not be the one the user believes it is.
+(define (cc-version) (first-line (string-append cc " --version")))
+
+(define (cc-text)
+  (let ([path (first-line (string-append "command -v " cc))] [version (cc-version)])
+    (string-append (if (string=? path "") cc path)
+      (if (string=? version "") "" (string-append " (" version ")")))))
+
+(define (contains? text part)
+  (let ([n (string-length text)] [m (string-length part)])
+    (let loop ([i 0])
+      (and (<= (+ i m) n)
+           (or (string=? (substring text i (+ i m)) part) (loop (+ i 1)))))))
+
+;; A compiler that is not Apple's may not search the macOS SDK, as Nix's
+;; GCC does not, so the tools may be installed while this one fails.
+(define (macos-cc-how)
+  (if (or (string=? (first-line "xcrun --find cc") "") (contains? (cc-version) "Apple"))
+      "Install Xcode's command-line tools: xcode-select --install."
+      "It is not Apple's compiler, which searches the macOS SDK; set CC to /usr/bin/cc."))
 
 (unless cc?
-  (fail! "cc" #f "none"
-    (if (macos?)
-        "Install Xcode's command-line tools: xcode-select --install."
-        "Install a C compiler, such as gcc or clang, as cc.")))
+  (fail! cc #f "none"
+    (cond
+      [(not (string=? cc "cc")) "Set CC to an installed C compiler, or unset CC."]
+      [(macos?) "Install Xcode's command-line tools: xcode-select --install."]
+      [else "Install a C compiler, such as gcc or clang, as cc."])))
 
 ;; Without cc, what it assembles and links cannot be told.
 (when cc?
-  (unless (succeeds-in-scratch-folder? "printf x > f && printf '.incbin \"f\"\\n' > t.S && cc -c -I . -o t.o t.S")
-    (fail! "an assembler" #f "a cc that cannot assemble .incbin"
-      (if (macos?) "Install Xcode's command-line tools: xcode-select --install." "Install GNU binutils or clang.")))
+  (unless (succeeds-in-scratch-folder? (string-append "printf x > f && printf '.incbin \"f\"\\n' > t.S && " cc " -c -I . -o t.o t.S"))
+    (fail! "an assembler" #f (string-append (cc-text) ", which cannot assemble .incbin")
+      (if (macos?) (macos-cc-how) "Install GNU binutils or clang.")))
   (if (macos?)
       (unless (succeeds-in-scratch-folder?
-                "printf 'int main(void) { return 0; }\\n' > t.c && cc -o t t.c -lncurses -liconv")
-        (fail! "ncurses and iconv" #f "none: cc cannot link -lncurses -liconv"
-          "Install Xcode's command-line tools: xcode-select --install."))
+                (string-append "printf 'int main(void) { return 0; }\\n' > t.c && " cc " -o t t.c -lncurses -liconv"))
+        (fail! "ncurses and iconv" #f (string-append "none: " (cc-text) " cannot link -lncurses -liconv")
+          (macos-cc-how)))
       (unless (succeeds-in-scratch-folder?
-                "printf 'int main(void) { return 0; }\\n' > t.c && cc -o t t.c -ltinfo")
-        (fail! "libtinfo development files" #f "none: cc cannot link -ltinfo"
+                (string-append "printf 'int main(void) { return 0; }\\n' > t.c && " cc " -o t t.c -ltinfo"))
+        (fail! "libtinfo development files" #f (string-append "none: " (cc-text) " cannot link -ltinfo")
           "Install ncurses's development package, such as libncurses-dev or ncurses-devel."))))
 
 (unless (present? "tar")

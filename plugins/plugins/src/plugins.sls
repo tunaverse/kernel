@@ -13,7 +13,7 @@
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
-                  store-folder compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause!)
+                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -121,6 +121,8 @@
             (rename-file temporary object))))))
 
   (define (store-folder) store-root)
+
+  (define (own-c-compiler) (program-c-compiler program))
 
   (define (compiled-folder-of configuration)
     (format "~a/compiled/~a/~a" cache-root (version-part tuna-version) (path-key configuration)))
@@ -1769,6 +1771,8 @@
   (file-skip-cause! (normal-path file) (and lib (normal-path lib))))
 
 (define (store) (store-folder))
+
+(define (c-compiler) (own-c-compiler))
 
 (define (compiled-folder configuration)
   (unless (string? configuration) (assertion-violation 'plugins:compiled-folder "not a string" configuration))

@@ -7,6 +7,7 @@
     git
     commits-equal?
     run-build!
+    program-c-compiler
     call-off-main
     source-extensions
     library-files
@@ -90,11 +91,21 @@
         (string-prefix? a b)
         (string-prefix? b a)))
 
+  (define (program-c-compiler program)
+    (let ([given (getenv "CC")] [file (string-append (path-parent program) "/c-compiler")])
+      (cond
+        [(and given (not (string=? given ""))) given]
+        [(file-exists? file) (call-with-input-file file get-line)]
+        [else (errorf 'plugins:c-compiler "~a is missing; build Tuna with make exe" file)])))
+
   ;; The build runs in a process of its own, so one that crashes, loops,
   ;; exits or changes its directory leaves Tuna running; git and ssh in it
   ;; ask nothing, as for Tuna's own git. It is no part of a make that may
   ;; have started Tuna, so it must not join that make's job server; and a
-  ;; makefile's $(SCHEME) is Tuna's own Chez.
+  ;; makefile's $(SCHEME) is Tuna's own Chez. Its $(CC), unless the user
+  ;; set CC, is the compiler Tuna was built with, since the cc first on
+  ;; PATH may be one that cannot build for this system, as Nix's GCC on
+  ;; macOS.
   (define (run-build! who name root command program log)
     (let ([command (or command
                        (if (file-exists? (string-append root "/build.ss"))
@@ -104,7 +115,9 @@
         (let-values ([(status output)
                       (run-program "/bin/sh"
                         (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
-                                no-prompts (cons (string-append "SCHEME=" program) command)))])
+                                no-prompts
+                                (list (string-append "CC=" (program-c-compiler program)) (string-append "SCHEME=" program))
+                                command))])
           (make-folders! (path-parent log))
           (call-with-output-file log
             (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))

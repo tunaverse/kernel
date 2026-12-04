@@ -132,6 +132,15 @@ jobs:
           path: ~/store
           key: store-${{ matrix.name }}-${{ github.run_id }}
           restore-keys: store-${{ matrix.name }}-
+      # As Nix's GCC first on a user's PATH, which does not search the
+      # macOS SDK, so every C build Tuna runs must take Apple's compiler.
+      - name: A cc first on PATH that links nothing
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/other-cc
+          printf '#!/bin/sh\necho "ld: library not found" >&2\nexit 1\n' > ~/other-cc/cc
+          chmod +x ~/other-cc/cc
+          echo "$HOME/other-cc" >> "$GITHUB_PATH"
       - name: Build
         run: make exe SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
       - name: Core tests

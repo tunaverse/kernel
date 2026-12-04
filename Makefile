@@ -6,6 +6,15 @@ CHEZ_DIR := $(patsubst %/,%,$(dir $(firstword $(wildcard $(dir $(SCHEME))scheme.
 MACHINE := $(notdir $(CHEZ_DIR))
 # The libraries Chez's own configure links its kernel with.
 SYSTEM_LIBRARIES := $(if $(filter %osx,$(MACHINE)),-liconv -lm -lncurses,-lm -ltinfo)
+# On macOS the cc first on PATH may be one that does not search the
+# macOS SDK, such as Nix's GCC. /usr/bin/cc runs Apple's through xcrun,
+# which gives it the SDK; the compiler xcrun --find names has none.
+ifeq ($(origin CC),default)
+CC :=
+endif
+ifeq ($(strip $(CC)),)
+CC := $(if $(filter Darwin,$(shell uname -s)),/usr/bin/cc,cc)
+endif
 OBJ := build/obj
 LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
 
@@ -16,7 +25,7 @@ LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
 # check.ss exits 1 after reporting what is missing; any other failure means
 # SCHEME is not a Chez Scheme that could run it.
 build:
-	@$(SCHEME) -q --script check.ss $(CHEZ_DIR) < /dev/null; status=$$?; \
+	@CC='$(CC)' $(SCHEME) -q --script check.ss $(CHEZ_DIR) < /dev/null; status=$$?; \
 	  if [ $$status -gt 1 ]; then echo "Tuna needs threaded Chez Scheme 10.4.1 or later; SCHEME=$(SCHEME) is not it." >&2; fi; \
 	  [ $$status = 0 ]
 	$(SCHEME) -q --script build.ss
@@ -28,7 +37,7 @@ test: exe
 	$(MAKE) test-plugins
 
 test-core: exe
-	sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
+	CC='$(CC)' sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
 	build/bin/tuna --test tests
 
 test-plugins: exe
@@ -49,9 +58,10 @@ SHIPPED := start plugins test-runner
 exe: build
 	mkdir -p build/boot/fasl $(OBJ)/boot build/bin
 	$(SCHEME) -q --script boot/make-boot.ss $(CHEZ_DIR)
-	cc -c -I build/boot -o build/boot/boot-files.o boot/embed.S
-	cc -O2 -I$(CHEZ_DIR) -o build/bin/tuna boot/main.c build/boot/boot-files.o \
+	$(CC) -c -I build/boot -o build/boot/boot-files.o boot/embed.S
+	$(CC) -O2 -I$(CHEZ_DIR) -o build/bin/tuna boot/main.c build/boot/boot-files.o \
 	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a $(SYSTEM_LIBRARIES)
+	printf '%s\n' '$(CC)' > build/bin/c-compiler
 	rm -rf build/bin/plugins build/bin/plugins-cache
 	mkdir -p build/bin/plugins
 	cp -R $(addprefix plugins/,$(SHIPPED)) build/bin/plugins/
