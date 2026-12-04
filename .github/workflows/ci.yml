@@ -1,7 +1,8 @@
 name: ci
 on:
+  # A branch runs CI when dispatched, with the legs it needs.
   push:
-    branches: ['**']
+    branches: [main]
   # Builds every library from nothing against the day's packages and
   # images, and saves the store that pushes start from.
   schedule:
@@ -21,6 +22,10 @@ on:
         default: true
 permissions:
   contents: read
+# A newer run on a ref makes the older one's result moot.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 # A container job's steps run in sh otherwise.
 defaults:
   run:
