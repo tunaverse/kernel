@@ -16,7 +16,7 @@ ifeq ($(strip $(CC)),)
 CC := $(if $(filter Darwin,$(shell uname -s)),/usr/bin/cc,cc)
 endif
 OBJ := build/obj
-LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src
+LIBDIRS := src::$(OBJ)/src:lib/chez-lang/src::$(OBJ)/lib/chez-lang/src:lib/chez-ansi/src::$(OBJ)/lib/chez-ansi/src:lib/chez-log/src::$(OBJ)/lib/chez-log/src:lib/chez-progress/src::$(OBJ)/lib/chez-progress/src
 
 .PHONY: build test test-core test-plugins check-rebuild repl exe clean
 

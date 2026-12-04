@@ -4,3 +4,12 @@
 [submodule "plugins/treesit/nvim-treesitter"]
 	path = plugins/treesit/src/treesit/nvim-treesitter
 	url = https://github.com/nvim-treesitter/nvim-treesitter.git
+[submodule "lib/chez-ansi"]
+	path = lib/chez-ansi
+	url = https://github.com/jaybonthius/chez-ansi.git
+[submodule "lib/chez-log"]
+	path = lib/chez-log
+	url = https://github.com/jaybonthius/chez-log.git
+[submodule "lib/chez-progress"]
+	path = lib/chez-progress
+	url = https://github.com/jaybonthius/chez-progress.git

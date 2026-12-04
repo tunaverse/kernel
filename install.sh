@@ -17,14 +17,14 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 
-# The program is built from src and lib/chez-lang/src alone, so the
+# The program is built from src and the libraries in lib alone, so the
 # submodules of chez-lang, Chez's own sources among them, are not fetched.
 if [ -d "$source" ]; then
   git -C "$source" pull --ff-only
 else
   git clone https://github.com/jaybonthius/tuna "$source"
 fi
-git -C "$source" submodule update --init lib/chez-lang
+git -C "$source" submodule update --init lib/chez-lang lib/chez-ansi lib/chez-log lib/chez-progress
 make -C "$source" exe SCHEME="$scheme"
 commit=$(git -C "$source" rev-parse HEAD)
 mkdir -p "$HOME/.local/bin" "$config"

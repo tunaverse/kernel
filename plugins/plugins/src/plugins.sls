@@ -1,6 +1,6 @@
 #!tuna
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
-        (plugins store) (plugins locks) (plugins process) (plugins system)
+        (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps)
         (only (tuna version) tuna-version)
         (only (lang language) call-with-library-lock))
 
@@ -9,7 +9,7 @@
                   install-plugin! remove-plugin! remove-unused-plugins! reached-plugins plugin-commit
                   available-plugins plugin-entries plugin-history
                   make-update-all-plan make-source-update-plan make-plugin-update-plan make-go-back-plan
-                  check-plan! apply-plan! install-everything! failure-text
+                  check-plan! check-plan-showing-steps! apply-plan! install-everything! failure-text seconds-since count-text
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
@@ -417,10 +417,12 @@
                    (lambda ()
                      (use-entry! who (origin-folder o)
                        (lambda (folder)
-                         (update-repository! who store-root (origin-address o) #f
-                           (lambda ()
-                             (fill-plugin-folder! who store-root (origin-address o) (origin-commit o) (origin-dir o) folder)))
-                         (run-build! who (format "plugin ~a" (origin-name o)) folder #f program
+                         (call-with-install-step "Unpacking" "Unpacked" (symbol->string (origin-name o))
+                           (lambda (step)
+                             (update-repository! who store-root (origin-address o) #f
+                               (lambda ()
+                                 (fill-plugin-folder! who store-root (origin-address o) (origin-commit o) (origin-dir o) folder)))))
+                         (run-build! who 'plugin (origin-name o) folder #f program
                            (format "~a/~a.log" (build-log-folder) (origin-name o)))
                          (check-main-module who (origin-name o) (string-append folder "/src"))))))])
           (guard (c [#t (unlock-file! fd) (raise c)])
@@ -437,7 +439,7 @@
     (when (eq? (origin-kind o) 'local)
       (call-off-main
         (lambda ()
-          (run-build! 'install (format "plugin ~a" (origin-name o)) (origin-folder o) #f program
+          (run-build! 'install 'plugin (origin-name o) (origin-folder o) #f program
             (format "~a/~a.log" (build-log-folder) (origin-name o)))))))
 
   (define origins (make-eq-hashtable))
@@ -634,7 +636,19 @@
   (define (note-reached! name why)
     (unless (memq name reached-order)
       (set! reached-order (append reached-order (list name)))
-      (hashtable-set! reasons name why)))
+      (hashtable-set! reasons name why)
+      (count-work!)))
+
+  ;; What the walk will reach is known only as it goes, so the count of
+  ;; work is of the configuration's plugin lines, the plugins reached, and
+  ;; the libraries once their lines are read.
+  (define libraries-placed 0)
+  (define libraries-requested 0)
+
+  (define (count-work!)
+    (let ([plugins (length reached-order)])
+      (count-phase! (+ plugins libraries-placed)
+                    (+ (max plugins (length configuration-lines)) libraries-requested))))
 
   (define (reached-origins)
     (filter origin? (map (lambda (name) (hashtable-ref origins name #f)) reached-order)))
@@ -801,8 +815,8 @@
                        (use-entry! 'library folder
                          (lambda (target)
                            (update-repository! 'library store-root url #f
-                             (lambda () (fill-library-folder! 'library store-root url commit target)))
-                           (run-build! 'library (format "library ~a" id) target (library-line-build line) program
+                             (lambda () (fill-library-folder! 'library store-root url commit target id)))
+                           (run-build! 'library 'library id target (library-line-build line) program
                              (library-build-log id))
                            (check-library-folder! 'library id line target)))))])
            (hashtable-set! held folder fd)))
@@ -906,7 +920,12 @@
                        (if test-run?
                            (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests"))
                            '())))
-             (remp (skipped-origin-predicate) (reached-origins))))))
+             (remp (skipped-origin-predicate) (reached-origins))))
+      ;; start's and plugins' tests come from a source, as other plugins'
+      ;; do, though the plugins themselves are the program's.
+      (apply append
+        (map (lambda (o) (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests")))
+             (filter values (map (lambda (id) (hashtable-ref fixed-tests id #f)) fixed-ids))))))
 
   (define (request-ids requests)
     (fold-left (lambda (ids r) (if (memq (library-line-id (car r)) ids) ids (append ids (list (library-line-id (car r))))))
@@ -917,13 +936,18 @@
   (define (resolve-libraries!)
     (let ([requests (base-requests)])
       (hashtable-clear! library-requesters)
+      (set! libraries-placed 0)
+      (set! libraries-requested (length (request-ids requests)))
+      (count-work!)
       (for-each
         (lambda (id)
           (hashtable-delete! line-failures (cons 'library id))
           (let ([mine (filter (lambda (r) (eq? (library-line-id (car r)) id)) requests)])
             (hashtable-set! library-requesters id (map cdr mine))
             (guard (c [(not (cancelled? c)) (fail-library! id mine c)])
-              (locate-library! id mine))))
+              (locate-library! id mine)))
+          (set! libraries-placed (+ libraries-placed 1))
+          (count-work!))
         (request-ids requests))
       (for-each
         (lambda (id)
@@ -1614,6 +1638,17 @@
   ;; own. lib/ is linked beside the copy, so its imports find the user's
   ;; modules.
   (define (check-plan! p)
+    (run-check! p
+      (lambda (arguments)
+        (let-values ([(status output errors) (run-program-apart "env" arguments)])
+          (values status (string-append output (report-lines errors)))))))
+
+  ;; tuna --update shows the check's steps as they happen, and its reports
+  ;; reach the terminal with them.
+  (define (check-plan-showing-steps! p)
+    (run-check! p (lambda (arguments) (run-program-showing-errors "env" arguments))))
+
+  (define (run-check! p run)
     (let* ([folder (check-folder)] [copy (string-append folder "/init.ss")] [lib (string-append folder "/lib")])
       (make-folders! folder)
       (write-file-atomically! copy (update-plan-new-text p))
@@ -1623,11 +1658,19 @@
       (let-values ([(status output)
                     (call-off-main
                       (lambda ()
-                        (run-program "env"
-                          (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root)
-                                program "--install" (string-append "--config=" copy)))))])
+                        (run (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root)
+                                   program "--install" (string-append "--config=" copy)))))])
         (unless (eqv? status 0)
           (errorf 'plugins:check "the new configuration does not compile: ~a" (failure-lines output))))))
+
+  ;; A check's standard error holds its steps too; Tuna's reports, which
+  ;; start with "! ", are what name a failure there.
+  (define (report-lines text)
+    (let loop ([p (open-string-input-port text)] [kept '()])
+      (let ([line (get-line p)])
+        (if (eof-object? line)
+            (apply string-append (reverse kept))
+            (loop p (if (string-prefix? "! " line) (cons (string-append line "\n") kept) kept))))))
 
   (define (failure-lines output)
     (let loop ([p (open-string-input-port output)] [kept '()])
@@ -1681,16 +1724,19 @@
   ;; file's imports may be modules the test writes, so only those found
   ;; are.
   (define (install-everything! files)
-    (let ([file-imports (map (lambda (file) (apply append (map form-imports (text-forms (read-text-file file))))) files)])
-      (read-configuration! '() file-imports)
-      (for-each build-local! (reached-origins))
-      (let ([failed #f])
+    (let ([file-imports (map (lambda (file) (apply append (map form-imports (text-forms (read-text-file file))))) files)]
+          [start (current-time 'time-monotonic)])
+      (call-with-phase "Installing" "Installed" "plugins and libraries"
+        (lambda ()
+          (read-configuration! '() file-imports)
+          (for-each build-local! (reached-origins))))
+      (let ([failed 0])
         (for-each
           (lambda (name)
             (let ([failure (plugin-failure name)])
               (when failure
-                (set! failed #t)
-                (printf "plugin ~a cannot be installed: ~a\n" name (failure-text failure)))))
+                (set! failed (+ failed 1))
+                (install-line! (format "plugin ~a cannot be installed: ~a" name (failure-text failure))))))
           reached-order)
         (let ([modules (fold-left
                          (lambda (kept name) (if (member name kept) kept (append kept (list name))))
@@ -1710,16 +1756,30 @@
                                                       (if (and source (tuna-file? source)) (local-imports source) '())))
                                                   (remp skip-cause (vector->list (hashtable-keys visited))))))
                                    (if test-run? (test-library-names) '()))))])
-          (for-each
-            (lambda (name)
-              (unless (reach-failure name)
-                (guard (c [(not (cancelled? c))
-                           (set! failed #t)
-                           (printf "module ~s does not compile: ~a\n" name (failure-text c))])
-                  (compile-module name))))
-            modules))
-        (flush-output-port (current-output-port))
-        (not failed)))))
+          (call-with-phase "Compiling" "Compiled" (count-text (length modules) "module" "modules")
+            (lambda ()
+              (let loop ([names modules] [done 0])
+                (unless (null? names)
+                  (let ([name (car names)])
+                    (count-phase! done (length modules))
+                    (note-phase! (format "~s" name))
+                    (unless (reach-failure name)
+                      (guard (c [(not (cancelled? c))
+                                 (set! failed (+ failed 1))
+                                 (install-line! (format "module ~s does not compile: ~a" name (failure-text c)))])
+                        (compile-module name)))
+                    (loop (cdr names) (+ done 1))))))))
+        (install-summary! "Finished"
+          (string-append
+            (count-text (length (reached-plugins)) "plugin" "plugins") " and "
+            (count-text (length (located-libraries)) "library" "libraries")
+            (if (= failed 0) "" (format ", ~a failed" failed)))
+          (seconds-since start))
+        (= failed 0))))
+
+  (define (seconds-since start)
+    (let ([d (time-difference (current-time 'time-monotonic) start)])
+      (+ (time-second d) (/ (time-nanosecond d) 1e9)))))
 
 (import (rename %manager (configuration-file %configuration-file)))
 
@@ -1754,7 +1814,7 @@
 (define (install-all! files)
   (unless (and (list? files) (for-all string? files))
     (assertion-violation 'plugins:install-all! "not a list of strings" files))
-  (call-as-owner '(install) (lambda () (install-everything! files))))
+  (call-as-owner '(install) (lambda () (call-showing-steps (lambda () (install-everything! files))))))
 
 (define (configuration-owner)
   (or %configuration (assertion-violation 'plugins:configuration-owner "the configuration has not been read")))
@@ -1877,17 +1937,25 @@
 (define (update-all!)
   (call-as-owner '(install)
     (lambda ()
-      (read-configuration! '() '())
-      (let ([plan (make-update-all-plan #t)])
-        (for-each (lambda (change) (printf "~a\n" change)) (update-plan-changes plan))
-        (for-each (lambda (s) (printf "~a comes from ~a, not ~a\n" (source-switch-name s) (source-switch-to s) (source-switch-from s)))
-                  (update-plan-switches plan))
-        (for-each (lambda (name) (printf "~a is pinned, so it was left\n" name)) (update-plan-pinned plan))
-        (for-each (lambda (name) (printf "~a needs a newer Tuna: run install.sh\n" name)) (update-plan-held plan))
-        (flush-output-port (current-output-port))
-        (check-plan! plan)
-        (apply-plan! plan)
-        #t))))
+      (call-showing-steps
+        (lambda ()
+          (let* ([start (current-time 'time-monotonic)]
+                 [plan (call-with-phase "Checking" "Checked" "for updates"
+                         (lambda ()
+                           (read-configuration! '() '())
+                           (make-update-all-plan #t)))])
+            (for-each install-line! (update-plan-changes plan))
+            (for-each (lambda (s) (install-line! (format "~a comes from ~a, not ~a" (source-switch-name s) (source-switch-to s) (source-switch-from s))))
+                      (update-plan-switches plan))
+            (for-each (lambda (name) (install-line! (format "~a is pinned, so it was left" name))) (update-plan-pinned plan))
+            (for-each (lambda (name) (install-line! (format "~a needs a newer Tuna: run install.sh" name))) (update-plan-held plan))
+            (check-plan-showing-steps! plan)
+            (apply-plan! plan)
+            (install-summary! "Updated"
+              (format "~a, ~a" (path-last (configuration-file))
+                (count-text (length (update-plan-changes plan)) "line changed" "lines changed"))
+              (seconds-since start))
+            #t))))))
 
 ;;; Evaluating top-level forms
 

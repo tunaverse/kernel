@@ -19,6 +19,10 @@
   (check-equal? '(-15 "") (run "sh" "-c" "kill -TERM $$"))
   (check-equal? 127 (car (run "tuna-no-such-program"))))
 
+(test "run-program-apart gives the output and standard error apart"
+  (check-equal? '(3 "out" "err")
+    (call-with-values (lambda () (run-program-apart "sh" '("-c" "printf out; printf err >&2; exit 3"))) list)))
+
 (test "runs on many threads at once each keep their own status and output"
   (let* ([threads 8] [runs 40] [wrong 0] [m (make-mutex)])
     (for-each thread-join

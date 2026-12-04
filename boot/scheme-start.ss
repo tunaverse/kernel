@@ -5,6 +5,6 @@
 (suppress-greeting #t)
 (scheme-start
   (lambda (program . arguments)
-    ;; Tuna's and chez-lang's libraries are all in the boot file, so none is
+    ;; Tuna's libraries and those in lib are all in the boot file, so none is
     ;; looked for on disk.
     (main program arguments '())))

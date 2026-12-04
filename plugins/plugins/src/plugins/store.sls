@@ -19,7 +19,7 @@
     prune-entry!
     fill-plugin-folder!
     fill-library-folder!)
-  (import (chezscheme) (plugins files) (plugins installs) (plugins locks) (plugins process))
+  (import (chezscheme) (plugins files) (plugins installs) (plugins locks) (plugins process) (plugins steps))
 
   (define (string-split s c)
     (let loop ([chars (string->list s)] [part '()] [parts '()])
@@ -105,8 +105,12 @@
       (let ([lock (lock-file! (string-append path ".lock") 'exclusive)])
         (guard (c [#t (unlock-file! lock) (raise c)])
           (cond
-            [(not (repository-present? store url)) (clone-repository! who store url)]
-            [fetch? (git who url "-C" path "fetch" "--quiet" "--prune" "--tags" "origin")])
+            [(not (repository-present? store url))
+             (call-with-install-step "Fetching" "Fetched" (path-last (url-key url))
+               (lambda (step) (clone-repository! who store url)))]
+            [fetch?
+             (call-with-install-step "Updating" "Updated" (path-last (url-key url))
+               (lambda (step) (git who url "-C" path "fetch" "--quiet" "--prune" "--tags" "origin")))])
           (let ([result (thunk)])
             (unlock-file! lock)
             result)))))
@@ -297,8 +301,45 @@
 
   ;; A library keeps its own clone, since its build may run git, and takes
   ;; every submodule, since its C code comes in as submodules.
-  (define (fill-library-folder! who store url commit target)
+  (define (fill-library-folder! who store url commit target id)
     (git who url "clone" "--quiet" "--no-checkout" (repository-path store url) target)
     (git who url "-C" target "remote" "set-url" "origin" url)
     (git who url "-C" target "checkout" "--quiet" "--detach" commit)
-    (git who url "-C" target "submodule" "--quiet" "update" "--init" "--recursive")))
+    (unless (null? (submodule-paths who url target))
+      (call-with-install-step "Fetching" "Fetched" (format "~a submodules" id)
+        (lambda (step) (fill-submodules! who url target id "" step)))))
+
+  ;; The checkout's gitlinks, not .gitmodules, as git's own update takes,
+  ;; so a stale entry there is passed over.
+  (define (submodule-paths who url folder)
+    (if (file-exists? (string-append folder "/.gitmodules"))
+        (filter values
+          (map (lambda (line)
+                 (and (string-prefix? "160000 " line)
+                      (let ([tab (let loop ([i 0]) (if (char=? (string-ref line i) #\tab) i (loop (fx+ i 1))))])
+                        (substring line (fx+ tab 1) (string-length line)))))
+               (lines (git-output who url "-C" folder "ls-files" "--stage"))))
+        '()))
+
+  ;; Each submodule is fetched at its pinned commit alone, since a vendored
+  ;; project's history can take minutes. A remote may refuse a commit that
+  ;; no branch or tag ends at, as git's protocol lets it, so that submodule
+  ;; takes its full history instead; when nothing was cloned, the shallow
+  ;; fetch's own failure is the one to report.
+  (define (fill-submodules! who url folder id prefix step)
+    (for-each
+      (lambda (path)
+        (let ([name (string-append prefix path)] [inside (string-append folder "/" path)])
+          (install-step-note! step name)
+          (let-values ([(status output)
+                        (run-git (list "-C" folder "submodule" "--quiet" "update" "--init" "--depth" "1" "--" path))])
+            (unless (eqv? status 0)
+              (unless (file-exists? (string-append inside "/.git"))
+                (errorf who "git failed for ~a: ~a" url (let ([all (lines output)]) (if (null? all) "" (car (last-pair all))))))
+              (call-with-install-step "Fetching" "Fetched"
+                (format "~a ~a with its full history, as its remote refused a shallow fetch" id name)
+                (lambda (full)
+                  (git who url "-C" inside "fetch" "--quiet" "--unshallow" "--tags" "origin" "+refs/heads/*:refs/remotes/origin/*")
+                  (git who url "-C" folder "submodule" "--quiet" "update" "--" path)))))
+          (fill-submodules! who url inside id (string-append name "/") step)))
+      (submodule-paths who url folder))))

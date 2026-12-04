@@ -1,6 +1,8 @@
 (define chez-directory (car (command-line-arguments)))
+(define library-roots '("lib/chez-lang/src" "lib/chez-ansi/src" "lib/chez-log/src" "lib/chez-progress/src"))
 (library-directories
-  '(("src" . "build/obj/src") ("lib/chez-lang/src" . "build/obj/lib/chez-lang/src")))
+  (cons '("src" . "build/obj/src")
+        (map (lambda (root) (cons root (string-append "build/obj/" root))) library-roots)))
 (compile-file-message #f)
 (compile-file "boot/scheme-start.ss" "build/obj/boot/scheme-start.so")
 
@@ -16,10 +18,12 @@
                  [else '()])))
            (sort string<? (directory-list dir))))))
 
-;; All of Tuna's libraries and chez-lang go in, because a file's language
-;; and the libraries a language uses must load with no source tree on disk.
+;; All of Tuna's libraries and those in lib go in, because a file's
+;; language and the libraries a language uses, and the plugin manager's
+;; progress output, must load before anything is installed and with no
+;; source tree on disk.
 (define roots
-  (append (library-names "src") (library-names "lib/chez-lang/src")))
+  (append (library-names "src") (apply append (map library-names library-roots))))
 
 ;; library-requirements needs the library's compile-time and run-time
 ;; information loaded, and lists only direct requirements, so walk them

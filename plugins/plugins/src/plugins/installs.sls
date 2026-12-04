@@ -15,7 +15,7 @@
     strip-extension
     tuna-file?
     reserved-library-name?)
-  (import (chezscheme) (plugins process) (plugins files)
+  (import (chezscheme) (plugins process) (plugins files) (plugins steps)
           (only (tuna) current-task fork-task join-task make-cancelled cancelled?))
 
   (define (install-id? x)
@@ -64,12 +64,17 @@
               (errorf 'write-file-atomically! "cannot write ~a to disk" path))))
         (rename-file temporary path))))
 
-  (define (last-line text)
+  (define (last-lines text n)
     (let loop ([lines '()] [p (open-string-input-port text)])
       (let ([line (get-line p)])
         (if (eof-object? line)
-            (or (find (lambda (line) (not (string=? line ""))) lines) "")
+            (let ([kept (filter (lambda (line) (not (string=? line ""))) lines)])
+              (reverse (if (fx> (length kept) n) (list-head kept n) kept)))
             (loop (cons line lines) p)))))
+
+  (define (last-line text)
+    (let ([lines (last-lines text 1)])
+      (if (null? lines) "" (car lines))))
 
   ;; While an install runs the main thread waits for git, so neither git
   ;; nor ssh may wait for an answer on Tuna's terminal: ssh reads the
@@ -106,25 +111,29 @@
   ;; set CC, is the compiler Tuna was built with, since the cc first on
   ;; PATH may be one that cannot build for this system, as Nix's GCC on
   ;; macOS.
-  (define (run-build! who name root command program log)
+  (define (run-build! who kind id root command program log)
     (let ([command (or command
                        (if (file-exists? (string-append root "/build.ss"))
                            (list program "--script" "build.ss")
                            '()))])
       (unless (null? command)
-        (let-values ([(status output)
-                      (run-program "/bin/sh"
-                        (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
-                                no-prompts
-                                (list (string-append "CC=" (program-c-compiler program)) (string-append "SCHEME=" program))
-                                command))])
-          (make-folders! (path-parent log))
-          (call-with-output-file log
-            (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))
-            'append)
-          (unless (eqv? status 0)
-            (errorf who "the build of ~a failed with status ~a: ~a (output in ~a)"
-              name status (last-line output) log))))))
+        (call-with-install-step "Building" "Built" (format "~a" id)
+          (lambda (step)
+            (let-values ([(status output)
+                          (run-program "/bin/sh"
+                            (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
+                                    no-prompts
+                                    (list (string-append "CC=" (program-c-compiler program)) (string-append "SCHEME=" program))
+                                    command))])
+              (make-folders! (path-parent log))
+              (call-with-output-file log
+                (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))
+                'append)
+              (unless (eqv? status 0)
+                (for-each (lambda (line) (install-step-note! step line)) (last-lines output 20))
+                (install-step-log-path! step log)
+                (errorf who "the build of ~a ~a failed with status ~a: ~a (output in ~a)"
+                  kind id status (last-line output) log))))))))
 
   ;; Git and builds block, so a task runs them on a thread of its own and
   ;; pauses, and the main thread goes on. A cancel ends the waiting task
@@ -230,9 +239,9 @@
                    [else #f])]
                 [else #f])))))))
 
-  ;; Names Tuna, its start-up plugins, chez-lang or Chez itself answer for, or
-  ;; the owners' names, are never looked up in an installed root, so a file
-  ;; holding one would be silently passed over.
+  ;; Names Tuna, its start-up plugins, the libraries in its lib or Chez
+  ;; itself answer for, or the owners' names, are never looked up in an
+  ;; installed root, so a file holding one would be silently passed over.
   (define (reserved-library-name? name)
-    (or (member name '((init) (repl)))
+    (or (member name '((init) (repl) (ansi) (log) (progress) (srfi :215) (srfi :215 logging)))
         (memq (car name) '(tuna start plugins lang csv7 r6rs rnrs chezscheme scheme)))))

@@ -1,5 +1,5 @@
 (library (plugins process)
-  (export run-program shell-quote)
+  (export run-program run-program-apart run-program-showing-errors shell-quote)
   (import (chezscheme) (plugins files))
 
   ;; Chez's system keeps the exit status, which open-process-ports loses to
@@ -7,17 +7,34 @@
   ;; spawns the shell without copying Tuna's heap. The output goes through
   ;; a file because system gives the child no pipe.
   (define (run-program program arguments)
+    (run 'run-program program arguments "2>&1"))
+
+  (define (run-program-apart program arguments)
+    (let ([errors (output-path)])
+      (dynamic-wind
+        void
+        (lambda ()
+          (let-values ([(status output) (run 'run-program-apart program arguments (format "2>~a" (shell-quote errors)))])
+            (values status output (read-output errors))))
+        (lambda () (delete-file errors #f)))))
+
+  ;; Its standard error is Tuna's own, so what it shows there, such as its
+  ;; progress, reaches the user as it happens.
+  (define (run-program-showing-errors program arguments)
+    (run 'run-program-showing-errors program arguments ""))
+
+  (define (run who program arguments errors)
     (unless (string? program)
-      (assertion-violation 'run-program "not a string" program))
+      (assertion-violation who "not a string" program))
     (unless (and (list? arguments) (for-all string? arguments))
-      (assertion-violation 'run-program "not a list of strings" arguments))
+      (assertion-violation who "not a list of strings" arguments))
     (let ([output (output-path)])
       (dynamic-wind
         void
         (lambda ()
-          (let ([status (system (format "exec ~a~{ ~a~} </dev/null >~a 2>&1"
+          (let ([status (system (format "exec ~a~{ ~a~} </dev/null >~a ~a"
                                   (shell-quote program) (map shell-quote arguments)
-                                  (shell-quote output)))])
+                                  (shell-quote output) errors))])
             (values status (read-output output))))
         (lambda () (delete-file output #f)))))
 
