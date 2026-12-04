@@ -13,7 +13,7 @@
 (define tree (path-parent (test-runner:plugins-folder)))
 
 (plugins-test:git! (plugins-test:home-path) "clone" "--quiet" "--no-checkout" tree (plugins-test:remote-folder "prog"))
-(plugins-test:git! (plugins-test:remote-folder "prog") "checkout" "--quiet" "-b" "main" program)
+(plugins-test:git! (plugins-test:remote-folder "prog") "checkout" "--quiet" "-B" "main" program)
 
 (define before-change (plugins-test:commit! "prog" '(("plugins/zeta/src/zeta.sls" . "#!tuna\n(define (who) 1)\n"))))
 (define change (plugins-test:commit! "prog" '(("src/tuna/extra.ss" . ";; a change to the program\n"))))
