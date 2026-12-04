@@ -1,6 +1,9 @@
-(import (tuna) (test) (test-runner))
+(import (tuna) (test) (test-runner) (processes))
 
-(define (running? pid) (file-exists? (format "/proc/~a/cmdline" pid)))
+;; ps prints nothing for a process that is gone.
+(define (running? pid)
+  (let-values ([(status output errors) (processes:run "ps" (list "-o" "pid=" "-p" (number->string pid)))])
+    (exists char-numeric? (string->list (utf8->string output)))))
 
 (test "the program the other file held, and its holder, end while this file still runs"
   (let ([file (getenv "HELD_PIDS")])

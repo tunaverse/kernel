@@ -14,9 +14,11 @@
       found)
     (let-values ([(skipped queue) (%partition-skipped (apply append (map (lambda (entry) (or (cdr entry) '())) found)))])
       (let* ([start (current-time 'time-monotonic)]
-             [root (format "~a/tuna-test-~a" (%temporary-folder) (get-process-id))]
+             [root (format "~a/tuna-test-~a" (%real-temporary-folder) (get-process-id))]
              [count 0]
              [failures '()]
+             [skips '()]
+             [files-skipped 0]
              [passed? (and (for-all (lambda (entry) (and (cdr entry) #t)) found)
                            (begin (delete-tree root) (%install-for (map normal-path queue) root)))])
         (for-each join
@@ -29,17 +31,19 @@
                            (set! queue (cdr queue))
                            (set! count (+ count 1))
                            (let ([home (format "~a/~a" root count)])
-                             (let ([failure (%run-and-tell file home)])
+                             (let-values ([(failure reasons skipped-whole?) (%run-and-tell file home)])
                                (when failure
                                  (set! failures (cons (cons file failure) failures))
-                                 (set! passed? #f)))
+                                 (set! passed? #f))
+                               (when skipped-whole? (set! files-skipped (+ files-skipped 1)))
+                               (set! skips (append (map (lambda (reason) (cons file reason)) reasons) skips)))
                              ;; A program a test held outlives its Tuna, and ends
                              ;; once its data folder is gone.
                              (delete-tree home))
                            (loop)))))))
                (iota %parallel)))
         (delete-tree root)
-        (%print-summary count (reverse failures) (%seconds-since start))
+        (%print-summary count (reverse failures) files-skipped (reverse skips) (%seconds-since start))
         (unless (null? skipped)
           (printf "~a ~a not run: ~a plugins that do not work on ~a\n" (length skipped)
             (if (= (length skipped) 1) "test file" "test files") (if (= (length skipped) 1) "it imports" "they import")
@@ -49,10 +53,43 @@
 ;; A failure from early in a long run sits far above its end, which is
 ;; what a reader of a log sees first, so the end names every failed file
 ;; again.
-(define (%print-summary count failures seconds)
-  (printf "~a ~a, ~a passed, ~a failed, ~,1f s\n" count (if (= count 1) "file" "files") (- count (length failures)) (length failures) seconds)
+(define (%print-summary count failures files-skipped skips seconds)
+  (printf "~a ~a, ~a passed, ~a failed, ~a~,1f s\n" count (if (= count 1) "file" "files")
+    (- count (length failures) files-skipped) (length failures)
+    (if (null? skips) "" (format "~a skipped, " (length skips))) seconds)
   (for-each (lambda (failure) (printf "FAIL ~a: ~a\n" (car failure) (cdr failure))) failures)
+  (for-each (lambda (skip) (printf "SKIP ~a: ~a\n" (car skip) (cdr skip))) skips)
   (flush-output-port (current-output-port)))
+
+;; A test file that cannot run here, such as one whose program the machine
+;; lacks, ends with automake's status for a skipped test, so the run counts
+;; it apart from those that pass.
+(define %skip-status 77)
+(define %skip-prefix "skip: ")
+(define %skipping? #f)
+
+(define (skip-test name reason)
+  (unless (string? name) (assertion-violation 'test-runner:skip-test "not a string" name))
+  (unless (string? reason) (assertion-violation 'test-runner:skip-test "not a string" reason))
+  (printf "~a~a: ~a\n" %skip-prefix name reason)
+  (flush-output-port (current-output-port)))
+
+(define (skip-file reason)
+  (unless (string? reason) (assertion-violation 'test-runner:skip-file "not a string" reason))
+  (printf "~a~a\n" %skip-prefix reason)
+  (flush-output-port (current-output-port))
+  (set! %skipping? #t)
+  (exit %skip-status))
+
+(define (%skip-reasons output)
+  (let ([n (string-length %skip-prefix)])
+    (let loop ([port (open-string-input-port output)] [reasons '()])
+      (let ([line (get-line port)])
+        (cond
+          [(eof-object? line) (reverse reasons)]
+          [(and (fx>= (string-length line) n) (string=? %skip-prefix (substring line 0 n)))
+           (loop port (cons (substring line n (string-length line)) reasons))]
+          [else (loop port reasons)])))))
 
 (define (%seconds-since start)
   (let ([took (time-difference (current-time 'time-monotonic) start)])
@@ -176,16 +213,20 @@
 (define (%run-and-tell file home)
   (let ([start (current-time 'time-monotonic)])
     (let-values ([(status errors output) (%launch (normal-path file) home)])
-      (let ([failure (cond
-                       [(eq? status 'timed-out) (format "did not end within ~a s" %limit-seconds)]
-                       [(not (eqv? status 0)) (format "exited with status ~a" status)]
-                       [(not (string=? errors "")) "wrote to standard error"]
-                       [else #f])])
-        (if failure
-            (printf "FAIL ~a: ~a\n~a~a" file failure (%labelled "standard error" errors) (%labelled "standard output" output))
-            (printf "ok ~a ~,1f s\n" file (%seconds-since start)))
+      (let* ([reasons (%skip-reasons output)]
+             [skipped-whole? (and (eqv? status %skip-status) (string=? errors "") (pair? reasons))]
+             [failure (cond
+                        [skipped-whole? #f]
+                        [(eq? status 'timed-out) (format "did not end within ~a s" %limit-seconds)]
+                        [(not (eqv? status 0)) (format "exited with status ~a" status)]
+                        [(not (string=? errors "")) "wrote to standard error"]
+                        [else #f])])
+        (cond
+          [failure (printf "FAIL ~a: ~a\n~a~a" file failure (%labelled "standard error" errors) (%labelled "standard output" output))]
+          [skipped-whole? (printf "skip ~a: ~a\n" file (car reasons))]
+          [else (printf "ok ~a ~,1f s\n" file (%seconds-since start))])
         (flush-output-port (current-output-port))
-        failure))))
+        (values failure reasons skipped-whole?)))))
 
 (define (%labelled label text)
   (if (string=? text "")
@@ -224,6 +265,23 @@
 (define (%temporary-folder)
   (let ([folder (getenv "TMPDIR")])
     (if (and folder (> (string-length folder) 0)) (normal-path folder) "/tmp")))
+
+;; Homes are made under TMPDIR's real path, since files names a visited
+;; file by its real path, and macOS's TMPDIR is under /var, a link to
+;; /private/var. A shell finds it, as a chdir here would move every
+;; thread.
+(define (%real-temporary-folder)
+  (join
+    (fork-task
+      (lambda (restore)
+        (let-values ([(to from errors pid)
+                      (open-process-ports (format "cd ~a && pwd -P" (shell-quote (%temporary-folder))) (buffer-mode block)
+                        (native-transcoder))])
+          (close-port to)
+          (let ([line (get-line from)])
+            (close-port from)
+            (close-port errors)
+            (if (and (string? line) (> (string-length line) 0)) line (%temporary-folder))))))))
 
 (define (%tests-folder file)
   (let loop ([folder (path-parent file)])
@@ -315,7 +373,29 @@
           (format "cp -R ~a ~a\n" (q (string-append lib "/.")) (q (string-append home "/.config/tuna/lib/")))
           ""))))
 
-(define (%run-script script) (join (fork-task (lambda (restore) (system script)))))
+;; macOS's system holds one lock from a command's start to its end, so
+;; commands from several threads would run one at a time. The output,
+;; errors merged in, ends once the shell and everything it started that
+;; keeps it open have ended, so a script that leaves a program running
+;; redirects its own output first. Chez's collector reaps the shell and
+;; keeps no status, so the shell writes it to a file.
+(define (%run-script script)
+  (let ([status-file (string-append (%temporary-folder) "/tuna-status-" (gensym->unique-string (gensym)))])
+    (join
+      (fork-task
+        (lambda (restore)
+          (let-values ([(to from errors pid)
+                        (open-process-ports
+                          (format "exec 2>&1\n(\n~a\n)\necho $? > ~a\n" script (shell-quote status-file))
+                          (buffer-mode block) (native-transcoder))])
+            (close-port to)
+            (close-port errors)
+            (let ([output (get-string-all from)])
+              (close-port from)
+              (unless (eof-object? output) (put-string (console-error-port) output)))
+            (let ([status (and (file-exists? status-file) (call-with-input-file status-file read))])
+              (delete-file status-file #f)
+              status)))))))
 
 (define (%launch file home)
   (let* ([program (normal-path (car (command-line)))]
@@ -409,7 +489,7 @@
             (plugins:call-reporting #f (lambda () (plugins:file-forms file)) fail)))
         (set! finished? #t))
       (lambda ()
-        (unless (or finished? (memq (task-state (current-task)) '(paused woken)))
+        (unless (or finished? %skipping? (memq (task-state (current-task)) '(paused woken)))
           (report (condition (make-error)
                     (make-message-condition (format "~a ended by exit at form ~a" file at)))))))
     (exit 0)))

@@ -2,7 +2,7 @@
 
 (define (run-tuna home arguments)
   (let-values ([(status output errors)
-                (processes:run "timeout" (cons* "60" (car (command-line)) arguments) #f
+                (processes:run (car (command-line)) arguments #f
                   (processes:options [directory home] [environment (test-runner:home-environment home)]
                                      [separate-stderr #t]))])
     (values status (utf8->string output) (utf8->string errors))))

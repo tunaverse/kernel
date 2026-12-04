@@ -186,11 +186,8 @@
 ;; The main thread of an idle Tuna waits for work, so the process reads as
 ;; sleeping.
 (define (sleeping? pid)
-  (call-with-input-file (format "/proc/~a/stat" pid)
-    (lambda (p)
-      (let skip () (unless (char=? (read-char p) #\)) (skip)))
-      (read-char p)
-      (char=? (read-char p) #\S))))
+  (let-values ([(status output errors) (processes:run "ps" (list "-o" "stat=" "-p" (number->string pid)))])
+    (eqv? #\S (find char-alphabetic? (string->list (utf8->string output))))))
 
 (define (note-file-form name)
   (format "(call-with-output-file (string-append (getenv \"HOME\") \"/~a\") (lambda (p) (write '~a p)) 'replace)" name name))

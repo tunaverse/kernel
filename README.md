@@ -24,9 +24,10 @@ Optional; a plugin also needs what its imports need; the install loads all but t
 | git | git 2.38 |
 | grep | rg |
 | pi | Pi 1.5.0 |
-| processes, system-processes | Linux 5.4 |
+| processes | Linux 5.4, or macOS 11 |
+| system-processes | Linux 5.4 |
 | search | libpcre2-8 |
-| test-browser | Chromium |
+| test-browser | Chromium, Linux |
 | voice | CMake 3.18, a C++17 compiler |
 | web | CMake 3.13, a C++ compiler, pkg-config, OpenSSL, zlib, brotli and zstd development files (macOS: Homebrew's cmake, pkg-config, openssl@3, brotli, zstd); Chrome 123, Firefox 121 or Safari 17.5 |
 | language plugins | the language server each README names |

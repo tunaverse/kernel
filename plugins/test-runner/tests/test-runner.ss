@@ -185,6 +185,11 @@
       (putenv "TMPDIR" tmpdir)
       (check-equal? #t passed?))))
 
+(test "run-paths runs test files at once, so two that each wait for the other both pass"
+  (mkdir (home "together"))
+  (putenv "TOGETHER" (home "together"))
+  (check-equal? #t (test-runner:run-paths '("runner/together"))))
+
 (test "run-paths fails a path that is missing or is not a .ss file directly in a tests folder"
   (check-equal? #f (test-runner:run-paths '("runner/tests/missing.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/passes.ss"))))
@@ -253,3 +258,13 @@
     (let ([tail (last-lines output 2)])
       (check (contains? (car tail) "2 files, 1 passed, 1 failed, "))
       (check-equal? (format "FAIL ~a: wrote to standard error" (runner-tests "fails.ss")) (cadr tail)))))
+
+(test "a skipped test, and a file skipped whole, pass and are counted and named apart in the summary"
+  (let-values ([(status output) (test-run "skipping" (list (string-append (test-runner:plugins-folder) "/test-runner/tests/runner/skipping")))])
+    (check-equal? 0 status)
+    (let ([tail (last-lines output 3)]
+          [folder (string-append (test-runner:plugins-folder) "/test-runner/tests/runner/skipping/tests/")])
+      (check (contains? (car tail) "2 files, 1 passed, 0 failed, 2 skipped, "))
+      (check-equal? (list (format "SKIP ~askips-whole.ss: no-such-program not installed" folder)
+                          (format "SKIP ~askips.ss: a test this machine cannot run: it lacks what the test needs" folder))
+        (list-sort string<? (cdr tail))))))
