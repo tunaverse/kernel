@@ -503,13 +503,11 @@
       [(cancelled) (raise (make-cancelled detail))]
       [else (raise (make-cancelled how))])))
 
-(define (wait-until done?)
-  (unless (procedure? done?) (assertion-violation 'test-runner:wait-until "not a procedure" done?))
+(define (%wait done? fail)
   (let ([deadline (add-duration (current-time 'time-monotonic) (make-time 'time-duration 0 30))])
     (let loop ()
       (unless (done?)
-        (when (time>? (current-time 'time-monotonic) deadline)
-          (errorf 'test-runner:wait-until "~s did not hold within 30 s" done?))
+        (when (time>? (current-time 'time-monotonic) deadline) (fail))
         (suspend
           (lambda (resume)
             (fork-task
@@ -517,6 +515,26 @@
                 (sleep (make-time 'time-duration 10000000 0))
                 (resume void)))))
         (loop)))))
+
+(define wait-until
+  (case-lambda
+    [(done?) (wait-until done? #f)]
+    [(done? describe)
+     (unless (procedure? done?) (assertion-violation 'test-runner:wait-until "not a procedure" done?))
+     (unless (or (not describe) (procedure? describe))
+       (assertion-violation 'test-runner:wait-until "not a procedure" describe))
+     (%wait done?
+       (lambda ()
+         (if describe
+             (errorf 'test-runner:wait-until "~s did not hold within 30 s; last seen: ~s" done? (describe))
+             (errorf 'test-runner:wait-until "~s did not hold within 30 s" done?))))]))
+
+(define (wait-for-value expected thunk)
+  (unless (procedure? thunk) (assertion-violation 'test-runner:wait-for-value "not a procedure" thunk))
+  (let ([last #f])
+    (%wait (lambda () (set! last (thunk)) (equal? expected last))
+      (lambda ()
+        (errorf 'test-runner:wait-for-value "expected ~s within 30 s; last value: ~s" expected last)))))
 
 ;; The advice is its caller's, a test file or a test module the file
 ;; calls, which loads after every plugin, so it sits outside every
@@ -536,7 +554,7 @@
        (advice-add! report keep)
        (guard (c [(not (warning-only? c)) (advice-remove! report keep) (raise c)])
          (thunk)
-         (wait-until (lambda () (>= (length (caught)) count))))
+         (wait-until (lambda () (>= (length (caught)) count)) (lambda () (map %shown (caught)))))
        (advice-remove! report keep)
        (caught))]))
 
@@ -549,11 +567,11 @@
 
 ;; The echo area shows a report's message, then its irritants, so a
 ;; refusal the user is told in a sentence has none.
-(define (shown-reports-during thunk)
-  (map (lambda (c)
-         (cons* (and (who-condition? c) (condition-who c)) (if (message-condition? c) (condition-message c) c)
-                (if (irritants-condition? c) (condition-irritants c) '())))
-       (reports-during thunk)))
+(define (%shown c)
+  (cons* (and (who-condition? c) (condition-who c)) (if (message-condition? c) (condition-message c) c)
+         (if (irritants-condition? c) (condition-irritants c) '())))
+
+(define (shown-reports-during thunk) (map %shown (reports-during thunk)))
 
 ;; collect refuses while another thread runs, as a job's or saved data's
 ;; writer does; a rendezvous pauses them first.

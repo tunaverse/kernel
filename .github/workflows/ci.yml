@@ -142,10 +142,14 @@ jobs:
           chmod +x ~/other-cc/cc
           echo "$HOME/other-cc" >> "$GITHUB_PATH"
       - name: Build
+        id: build
         run: make exe SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
       - name: Core tests
         run: make test-core SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
+      # A failed core test would otherwise hide every plugin's results;
+      # the job still fails with the core step.
       - name: Plugin tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make test-plugins SCHEME="${{ steps.chez.outputs.prefix }}/bin/scheme"
       - name: Save store
         if: always() && steps.store.outputs.cache-matched-key == ''

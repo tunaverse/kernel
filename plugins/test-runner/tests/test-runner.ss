@@ -131,6 +131,23 @@
     (test-runner:wait-until (lambda () (unbox set)))
     (check (unbox set))))
 
+(test "wait-until with a description returns once its condition holds, without asking for the description"
+  (let ([set (box #f)])
+    (fork-task (lambda (restore) (set-box! set #t)))
+    (test-runner:wait-until (lambda () (unbox set)) (lambda () (assertion-violation 'describe "asked")))
+    (check (unbox set))))
+
+(test "wait-for-value returns once the thunk gives a value equal to the one expected"
+  (let ([value (box '())])
+    (fork-task (lambda (restore) (set-box! value (list 1 2))))
+    (test-runner:wait-for-value (list 1 2) (lambda () (unbox value)))
+    (check-equal? '(1 2) (unbox value))))
+
+(test "wait-until and wait-for-value check their arguments"
+  (check-raises assertion-violation? (test-runner:wait-until 'done))
+  (check-raises assertion-violation? (test-runner:wait-until (lambda () #t) 'describe))
+  (check-raises assertion-violation? (test-runner:wait-for-value 1 'thunk)))
+
 (test "collect-garbage collects every generation while another thread runs, where collect refuses"
   (let* ([started (box #f)] [running (box #t)]
          [spinner (fork-task (lambda (restore) (set-box! started #t) (let loop () (when (unbox running) (loop)))))]

@@ -3,5 +3,8 @@
 (on-exit (lambda () (exit/log:note! "configuration exiting")))
 
 (import (exit place))
-(join-task (fork-task (lambda (restore) (exit) (exit/log:note! "never"))))
+(fork-task (lambda (restore) (exit) (exit/log:note! "never")))
+;; The main thread exits only when it next yields, and a join of a task
+;; already done does not yield.
+(suspend (lambda (resume) (void)))
 (exit/log:note! "never")
