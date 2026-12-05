@@ -232,8 +232,7 @@ for file in plugins/kept/src/kept.sls tests/kernel.ss README.md; do echo changed
 in_repo commit -q -a -m change
 make_plugins BASE=main
 expect_status 0
-grep -qxF "tuna --test --affected=main plugins/kept plugins/start" "$dir/out" || fail "not the affected tests: $(cat "$dir/out")"
-[ "$(wc -l < "$dir/out")" = 1 ] || fail "printed more than the call: $(cat "$dir/out")"
+[ "$(cat "$dir/out")" = "tuna --test --affected=main plugins/kept plugins/start" ] || fail "not the affected tests alone: $(cat "$dir/out")"
 
 case="make test-plugins with a BASE git does not know fails with git's message"
 make_plugins BASE=no-such-base
