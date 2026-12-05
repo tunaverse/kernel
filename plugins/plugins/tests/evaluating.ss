@@ -28,7 +28,7 @@
   (plugins-test:at-repl `(use-plugin vertico (git ,(plugins-test/remotes:url "vertico"))))
   (check-equal? (plugins-test/remotes:url "vertico") (plugins:module-source '(vertico)))
   (check-equal? 'user (plugins:module-source '(greet)))
-  (check-equal? (cadr (assq 'local (cddr (car (plugins-test:run-sources))))) (plugins:module-source '(kill-ring)))
+  (check-equal? (cadr (assq 'local (cddr (car (plugins-test:run-sources))))) (plugins:module-source '(test-runner)))
   (check-equal? 'tuna (plugins:module-source '(plugins))))
 
 (test "install! refuses a name no source holds, and a local plugin is never updated"

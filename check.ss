@@ -2,8 +2,8 @@
 
 (define chez-floor '(10 4 1))
 (define glibc-floor '(2 34))
-;; GIT_TERMINAL_PROMPT, which the plugin manager sets.
-(define git-floor '(2 3))
+;; git describe --exclude, which build.ss runs.
+(define git-floor '(2 13))
 (define chez-files '("scheme.h" "libkernel.a" "liblz4.a" "libz.a" "petite.boot" "scheme.boot"))
 
 (define failures '())

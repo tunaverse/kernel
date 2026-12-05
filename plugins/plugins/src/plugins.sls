@@ -10,7 +10,7 @@
                   available-plugins plugin-entries plugin-history
                   make-update-all-plan make-source-update-plan make-plugin-update-plan make-go-back-plan
                   check-plan! check-plan-showing-steps! apply-plan! install-everything! failure-text seconds-since count-text
-                  update-plan? update-plan-changes update-plan-switches update-plan-pinned update-plan-held
+                  update-plan? update-plan-changes update-plan-switches update-plan-pinned
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
                   store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin)
@@ -65,31 +65,6 @@
 
   (define (version-part s)
     (list->string (map (lambda (c) (if (memv c '(#\/ #\space)) #\- c)) (string->list s))))
-
-  ;; tuna --version prints what git describe gave at the build: a commit,
-  ;; or a tag with the commit after -g, and -dirty when the tree had
-  ;; changes.
-  (define program-commit
-    (let* ([v tuna-version]
-           [v (if (and (fx> (string-length v) 6) (string=? (substring v (fx- (string-length v) 6) (string-length v)) "-dirty"))
-                  (substring v 0 (fx- (string-length v) 6))
-                  v)]
-           [hex? (lambda (s) (and (fx>= (string-length s) 7)
-                                  (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list s))))])
-      (cond
-        [(hex? v) v]
-        [(let loop ([i (fx- (string-length v) 2)])
-           (cond
-             [(fx< i 0) #f]
-             [(and (char=? (string-ref v i) #\-) (char=? (string-ref v (fx+ i 1)) #\g)
-                   (hex? (substring v (fx+ i 2) (string-length v))))
-              (substring v (fx+ i 2) (string-length v))]
-             [else (loop (fx- i 1))]))]
-        [else #f])))
-
-  ;; The paths the program is built from; a plugin of the program's
-  ;; repository at a commit where they differ may need a newer Tuna.
-  (define program-paths '("src" "lib" "plugins/start" "plugins/plugins" "plugins/test-runner"))
 
   (define (start-plugins! program* home* configuration data cache store compiled test?)
     (set! program program*)
@@ -1177,17 +1152,6 @@
 
   ;;; Reports at start
 
-  (define program-repositories (make-hashtable string-hash string=?))
-
-  (define (program-repository? url)
-    (and program-commit (repository-present? store-root url)
-         (let ([known (hashtable-ref program-repositories url 'unknown)])
-           (if (eq? known 'unknown)
-               (let ([found (call-off-main (lambda () (and (repository-commit store-root url program-commit) #t)))])
-                 (hashtable-set! program-repositories url found)
-                 found)
-               known))))
-
   (define (sources-after name)
     (let ([tail (memp (lambda (s) (eq? (line-name s) name)) (all-sources))])
       (if tail (cdr tail) '())))
@@ -1210,26 +1174,7 @@
       (unless (null? shadowed)
         (report-warning 'source
           "plugins held by more than one source come from the first: ~{~a~^; ~}. A line naming the source, such as (use-plugin NAME (source S)), chooses one"
-          shadowed)))
-    (for-each
-      (lambda (entry)
-        (let ([kind (car entry)] [name (cadr entry)] [url (caddr entry)] [commit (cadddr entry)])
-          (when (and commit (guard (c [#t #f])
-                              (and (program-repository? url)
-                                   (call-off-main (lambda () (paths-differ? store-root url program-commit commit program-paths))))))
-            (report-warning 'source "~a ~a is at ~a, where the program's own files differ from this Tuna's (~a): run install.sh"
-              kind name (substring commit 0 (min 8 (string-length commit))) program-commit))))
-      (append
-        (filter values
-          (map (lambda (s)
-                 (let ([c (hashtable-ref source-commits (line-name s) #f)])
-                   (and (string? c) (list 'source (line-name s) (git-address (line-clause s 'git)) c))))
-               configuration-sources))
-        (filter values
-          (map (lambda (o)
-                 (and (eq? (origin-kind o) 'git) (not (origin-source o))
-                      (list 'plugin (origin-name o) (origin-address o) (origin-commit o))))
-               (reached-origins))))))
+          shadowed))))
 
   ;;; Questions about plugins
 
@@ -1436,24 +1381,9 @@
   (define-record-type (update-plan make-update-plan* update-plan?)
     (nongenerative)
     (sealed #t)
-    (fields text new-text changes switches pinned held))
+    (fields text new-text changes switches pinned))
 
   (define (short commit) (substring commit 0 (min 8 (string-length commit))))
-
-  ;; A line of the program's repository stops at the commit before the
-  ;; first that changes the program's own files, rather than not moving,
-  ;; so plugin fixes that need no newer program still come.
-  (define (bounded url current target)
-    (if (and program-commit (program-repository? url))
-        (let ([first (call-off-main (lambda () (first-commit-changing 'update store-root url program-commit target program-paths)))])
-          (if first
-              (let ([before (call-off-main (lambda () (repository-commit store-root url (string-append first "^"))))])
-                (values (if (and current before (call-off-main (lambda () (commit-contains? store-root url before current))))
-                            current
-                            before)
-                        #t))
-              (values target #f)))
-        (values target #f)))
 
   (define (newest! who url branch)
     (repository-revision! who url #f branch))
@@ -1537,7 +1467,7 @@
                            (make-source-switch (origin-name o) (origin-source o) (line-name first))))))
              (reached-origins)))))
 
-  (define (plan-of who text edits pinned held)
+  (define (plan-of who text edits pinned)
     (let-values ([(sources lines) (current-lines text)])
       (make-update-plan* text (apply-edits text edits)
         (map (lambda (e)
@@ -1547,83 +1477,62 @@
                  [else (format "~a ~a: follows its source again" (car e) (cadr e))]))
              (reverse edits))
         (switches sources edits)
-        pinned held)))
+        pinned)))
 
-  ;; install.sh builds a program, then has it move every line of the
-  ;; program's own repository to the program's commit, pinned or not, so
-  ;; the program and its plugins match.
-  (define (program-target who url)
-    (and program-commit
-         (call-off-main
-           (lambda ()
-             (unless (or (and (repository-present? store-root url) (repository-commit store-root url program-commit))
-                         (hashtable-contains? fetched url))
-               (update-repository! who store-root url (repository-present? store-root url) void)
-               (hashtable-set! fetched url #t))
-             (repository-commit store-root url program-commit)))))
-
-  (define (plan-moves who text move-program? only)
+  (define (plan-moves who text only)
     (begin-operation!)
     (let-values ([(sources lines) (current-lines text)])
-      (let loop ([sources* sources] [edits '()] [pinned '()] [held '()])
+      (let loop ([sources* sources] [edits '()] [pinned '()])
         (if (pair? sources*)
-            (let* ([s (car sources*)] [name (line-name s)]
-                   [move (and move-program? (line-clause s 'git) (program-target who (git-address (line-clause s 'git))))])
+            (let* ([s (car sources*)] [name (line-name s)])
               (cond
-                [(or (line-clause s 'local) (and only (not (memq name only)))) (loop (cdr sources*) edits pinned held)]
-                [(and (line-pinned? s) (not move)) (loop (cdr sources*) edits (cons name pinned) held)]
+                [(or (line-clause s 'local) (and only (not (memq name only)))) (loop (cdr sources*) edits pinned)]
+                [(line-pinned? s) (loop (cdr sources*) edits (cons name pinned))]
                 [else
                  (let* ([url (git-address (line-clause s 'git))]
-                        [current (and (line-clause s 'commit) (repository-revision! who url (line-clause s 'commit) #f))])
-                   (let-values ([(target held?) (if move
-                                                    (values move #f)
-                                                    (bounded url current (newest! who url (line-clause s 'branch))))])
-                     (let ([edits (if (and current (string=? target current))
-                                      edits
-                                      (rejoin (cons (list 'source name 'commit target) edits) sources lines name target))])
-                       (loop (cdr sources*) edits pinned (if held? (cons name held) held)))))]))
-            (values sources lines edits pinned held)))))
+                        [current (and (line-clause s 'commit) (repository-revision! who url (line-clause s 'commit) #f))]
+                        [target (newest! who url (line-clause s 'branch))])
+                   (let ([edits (if (and current (string=? target current))
+                                    edits
+                                    (rejoin (cons (list 'source name 'commit target) edits) sources lines name target))])
+                     (loop (cdr sources*) edits pinned)))]))
+            (values sources lines edits pinned)))))
 
-  (define (make-update-all-plan move-program?)
+  (define (make-update-all-plan)
     (check-main-thread 'plugins:plan-update-all)
     (let ([text (configuration-text)])
-      (let-values ([(sources lines edits pinned held) (plan-moves 'plugins:update-all text move-program? #f)])
-        (let loop ([lines* lines] [edits edits] [pinned pinned] [held held])
+      (let-values ([(sources lines edits pinned) (plan-moves 'plugins:update-all text #f)])
+        (let loop ([lines* lines] [edits edits] [pinned pinned])
           (if (null? lines*)
-              (plan-of 'plugins:update-all text edits (reverse pinned) (reverse held))
+              (plan-of 'plugins:update-all text edits (reverse pinned))
               (let ([line (car lines*)])
                 (cond
-                  [(line-clause line 'local) (loop (cdr lines*) edits pinned held)]
-                  [(and move-program? (line-clause line 'git) (program-target 'plugins:update-all (git-address (line-clause line 'git))))
-                   => (lambda (target)
-                        (loop (cdr lines*)
-                              (if (equal? target (line-clause line 'commit)) edits (cons (list 'plugin (line-name line) 'commit target) edits))
-                              pinned held))]
-                  [(line-pinned? line) (loop (cdr lines*) edits (cons (line-name line) pinned) held)]
+                  [(line-clause line 'local) (loop (cdr lines*) edits pinned)]
+                  [(line-pinned? line) (loop (cdr lines*) edits (cons (line-name line) pinned))]
                   [(line-clause line 'git)
                    (let* ([url (git-address (line-clause line 'git))]
-                          [current (and (line-clause line 'commit) (repository-revision! 'plugins:update-all url (line-clause line 'commit) #f))])
-                     (let-values ([(target held?) (bounded url current (newest! 'plugins:update-all url (line-clause line 'branch)))])
-                       (loop (cdr lines*)
-                             (if (and current (string=? current target)) edits (cons (list 'plugin (line-name line) 'commit target) edits))
-                             pinned (if held? (cons (line-name line) held) held))))]
+                          [current (and (line-clause line 'commit) (repository-revision! 'plugins:update-all url (line-clause line 'commit) #f))]
+                          [target (newest! 'plugins:update-all url (line-clause line 'branch))])
+                     (loop (cdr lines*)
+                           (if (and current (string=? current target)) edits (cons (list 'plugin (line-name line) 'commit target) edits))
+                           pinned))]
                   [(and (edited-commit edits line) (line-origin-source line sources))
                    => (lambda (source-name)
                         (let ([s (find (lambda (s) (eq? (line-name s) source-name)) sources)])
                           (if (and s (line-clause s 'git))
                               (let* ([url (git-address (line-clause s 'git))]
-                                     [current (repository-revision! 'plugins:update-all url (edited-commit edits line) #f)])
-                                (let-values ([(target held?) (bounded url current (newest! 'plugins:update-all url (line-clause s 'branch)))])
-                                  (loop (cdr lines*)
-                                        (let ([edits (if (string=? current target) edits (cons (list 'plugin (line-name line) 'commit target) edits))]
-                                              [source-now (let ([e (find (lambda (e) (and (eq? (car e) 'source) (eq? (cadr e) source-name))) edits)])
-                                                            (if e (cadddr e) (source-commit! s)))])
-                                          (if (call-off-main (lambda () (commit-contains? store-root url target source-now)))
-                                              (cons (list 'plugin (line-name line) 'commit #f) edits)
-                                              edits))
-                                        pinned (if held? (cons (line-name line) held) held))))
-                              (loop (cdr lines*) edits pinned held))))]
-                  [else (loop (cdr lines*) edits pinned held)])))))))
+                                     [current (repository-revision! 'plugins:update-all url (edited-commit edits line) #f)]
+                                     [target (newest! 'plugins:update-all url (line-clause s 'branch))])
+                                (loop (cdr lines*)
+                                      (let ([edits (if (string=? current target) edits (cons (list 'plugin (line-name line) 'commit target) edits))]
+                                            [source-now (let ([e (find (lambda (e) (and (eq? (car e) 'source) (eq? (cadr e) source-name))) edits)])
+                                                          (if e (cadddr e) (source-commit! s)))])
+                                        (if (call-off-main (lambda () (commit-contains? store-root url target source-now)))
+                                            (cons (list 'plugin (line-name line) 'commit #f) edits)
+                                            edits))
+                                      pinned))
+                              (loop (cdr lines*) edits pinned))))]
+                  [else (loop (cdr lines*) edits pinned)])))))))
 
   (define (make-source-update-plan name)
     (check-main-thread 'plugins:plan-update-source)
@@ -1632,8 +1541,8 @@
         (let ([s (or (find (lambda (s) (eq? (line-name s) name)) sources) (errorf 'plugins:update "no source is named ~a" name))])
           (when (line-clause s 'local) (errorf 'plugins:update "source ~a is a local folder, which is never updated" name))
           (when (line-pinned? s) (errorf 'plugins:update "source ~a is pinned; delete its (pin) to update it" name))
-          (let-values ([(sources lines edits pinned held) (plan-moves 'plugins:update text #f (list name))])
-            (plan-of 'plugins:update text edits '() held))))))
+          (let-values ([(sources lines edits pinned) (plan-moves 'plugins:update text (list name))])
+            (plan-of 'plugins:update text edits '()))))))
 
   (define (make-plugin-update-plan name)
     (check-main-thread 'plugins:plan-update)
@@ -1649,10 +1558,10 @@
                 [branch (if (origin-source o)
                             (let ([s (find-source (origin-source o))]) (and s (line-clause s 'branch)))
                             (line-clause line 'branch))])
-           (let-values ([(target held?) (bounded url (origin-commit o) (newest! 'plugins:update url branch))])
+           (let ([target (newest! 'plugins:update url branch)])
              (plan-of 'plugins:update text
                (if (string=? target (origin-commit o)) '() (list (list 'plugin name 'commit target)))
-               '() (if held? (list name) '()))))])))
+               '())))])))
 
   (define (make-go-back-plan name commit)
     (check-main-thread 'plugins:plan-go-back)
@@ -1662,7 +1571,7 @@
       (let ([full (repository-revision! 'plugins:go-back (origin-address o) commit #f)])
         (plan-of 'plugins:go-back text
           (list (list 'plugin name 'pin #t) (list 'plugin name 'commit full))
-          '() '()))))
+          '()))))
 
   (define (check-folder) (format "~a/check/~a" cache-root (path-key configuration-file*)))
 
@@ -1929,7 +1838,7 @@
   (unless (symbol? id) (assertion-violation 'plugins:history "not a plugin name" id))
   (plugin-history id))
 
-(define (plan-update-all) (make-update-all-plan #f))
+(define (plan-update-all) (make-update-all-plan))
 
 (define (plan-update name)
   (unless (symbol? name) (assertion-violation 'plugins:plan-update "not a name" name))
@@ -1966,8 +1875,6 @@
 
 (define (plan-pinned plan) (update-plan-pinned plan))
 
-(define (plan-held plan) (update-plan-held plan))
-
 (define (check! plan)
   (unless (update-plan? plan) (assertion-violation 'plugins:check! "not a plan" plan))
   (check-plan! plan))
@@ -1985,12 +1892,11 @@
                  [plan (call-with-phase "Checking" "Checked" "for updates"
                          (lambda ()
                            (read-configuration! '() '())
-                           (make-update-all-plan #t)))])
+                           (make-update-all-plan)))])
             (for-each install-line! (update-plan-changes plan))
             (for-each (lambda (s) (install-line! (format "~a comes from ~a, not ~a" (source-switch-name s) (source-switch-to s) (source-switch-from s))))
                       (update-plan-switches plan))
             (for-each (lambda (name) (install-line! (format "~a is pinned, so it was left" name))) (update-plan-pinned plan))
-            (for-each (lambda (name) (install-line! (format "~a needs a newer Tuna: run install.sh" name))) (update-plan-held plan))
             (check-plan-showing-steps! plan)
             (apply-plan! plan)
             (install-summary! "Updated"

@@ -1,19 +1,19 @@
 (import (tuna) (test) (test-runner) (plugins-test))
 
-(define tree (path-parent (test-runner:plugins-folder)))
-
 (define c1 (plugins-test:commit! "checked" (list (plugins-test:plugin-file "alpha" '((define (who) "a1"))))))
 (define url (plugins-test:remote-url "checked"))
 
-(test "tuna --install compiles what the configuration reaches without running it: a set with web opens no port"
-  (let ([home (plugins-test:scenario "web")])
-    (plugins-test:write-scenario-init! home `((source tuna (local ,tree)) (import (tuna)) (use-plugin web)))
+(test "tuna --install compiles what the configuration reaches without running it"
+  (let ([home (plugins-test:scenario "compiled")] [folder (plugins-test:home-path "runs")])
+    (plugins-test:write-module! (string-append folder "/src") '(runs)
+      '((call-with-output-file (string-append (getenv "HOME") "/ran") (lambda (p) (write 'ran p)))))
+    (plugins-test:write-scenario-init! home `((import (tuna)) (use-plugin runs (local ,folder))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") 'shared)])
       (check-equal? 0 status)
       (check (not (plugins-test:contains? (string-append "\n" errors) "\n!")))
       (check (plugins-test:contains? errors "    Finished "))
-      (check (not (plugins-test:contains? output "Tuna is at")))
-      (check (pair? (filter (lambda (f) (plugins-test:contains? f "/web.so"))
+      (check (not (file-exists? (plugins-test:scenario-file home "ran"))))
+      (check (pair? (filter (lambda (f) (plugins-test:contains? f "/runs.so"))
                             (plugins-test:files-under (plugins-test:scenario-file home ".cache" "tuna" "compiled"))))))))
 
 (test "the check of an update runs in a Tuna of its own from one copy of the configuration per configuration, and a module that does not compile writes nothing and is named"

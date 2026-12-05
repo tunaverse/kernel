@@ -182,7 +182,7 @@
             [(and (not (string=? (path-last folder) "plugins")) (file-directory? (string-append folder "/plugins"))) folder]
             [else (up (path-parent folder))])))))
 
-(define (%source-line tree) `(source tuna (local ,tree)))
+(define (%source-line tree) `(source working-tree (local ,tree)))
 
 (define (%source-text tree) (format "~s\n" (%source-line tree)))
 

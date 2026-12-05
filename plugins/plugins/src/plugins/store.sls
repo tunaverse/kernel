@@ -10,8 +10,6 @@
     repository-file
     repository-listing
     commit-contains?
-    first-commit-changing
-    paths-differ?
     folder-commits
     use-entry!
     try-use-entry
@@ -162,14 +160,6 @@
 
   (define (commit-contains? store url ancestor commit)
     (git-succeeds? "-C" (repository-path store url) "merge-base" "--is-ancestor" ancestor commit))
-
-  (define (first-commit-changing who store url from to paths)
-    (let ([found (lines (apply git-output who url "-C" (repository-path store url) "rev-list" "--reverse"
-                          (format "~a..~a" from to) "--" paths))])
-      (and (pair? found) (car found))))
-
-  (define (paths-differ? store url a b paths)
-    (not (apply git-succeeds? "-C" (repository-path store url) "diff" "--quiet" a b "--" paths)))
 
   (define (folder-commits who store url commit dir)
     (map (lambda (line)

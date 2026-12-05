@@ -92,10 +92,11 @@
     sources))
 
 ;; Written only when it changes: a newer include makes Chez compile the
-;; library again, and everything that imports it.
+;; library again, and everything that imports it. Tags are left out, so
+;; the version is always a commit, whatever a release is named.
 (define (write-version! file)
   (let ([described (let-values ([(to from errors pid)
-                                  (open-process-ports "git describe --always --dirty" (buffer-mode block)
+                                  (open-process-ports "git describe --always --dirty --exclude='*'" (buffer-mode block)
                                     (native-transcoder))])
                      (close-port to)
                      (let* ([line (get-line from)] [said (get-string-all errors)])

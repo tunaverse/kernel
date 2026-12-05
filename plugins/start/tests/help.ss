@@ -1,18 +1,11 @@
-(import (tuna) (test) (test-runner) (processes))
-
-(define tuna (car (command-line)))
+(import (tuna) (test) (test-runner) (start-test))
 
 (define (home-path name) (string-append (getenv "HOME") "/" name))
 
 (define (write-file! path text)
   (call-with-output-file path (lambda (p) (put-string p text)) 'replace))
 
-(define (run-tuna home arguments)
-  (let-values ([(status output errors)
-                (processes:run tuna arguments #f
-                  (processes:options [directory home] [environment (test-runner:home-environment home)]
-                                     [separate-stderr #t]))])
-    (values status (utf8->string output) (utf8->string errors))))
+(define (run-tuna home arguments) (start-test:run home arguments))
 
 (define (files-under folder)
   (let walk ([folder folder])

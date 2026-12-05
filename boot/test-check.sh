@@ -117,7 +117,7 @@ bare_path "$dir/old"
 fake "$dir/old/git" 'echo "git version 2.1.4"'
 run env -u CC PATH="$dir/old" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
-expect "git needed 2.3, found 2.1.4."
+expect "git needed 2.13, found 2.1.4."
 expect "cc needed, found none."
 expect "tar needed, found none."
 [ "$(grep -c "needed" "$dir/out")" = 3 ] || fail "not three failures: $(cat "$dir/out")"

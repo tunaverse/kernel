@@ -1,4 +1,4 @@
-(import (tuna) (test) (test-runner) (program) (processes))
+(import (tuna) (test) (test-runner) (program))
 
 (define (read-lines file)
   (if (file-exists? file)
@@ -44,8 +44,8 @@
     (check-equal? 0 status)
     (check-equal? (append '("reported car" "leaving the task") actions) events)))
 
-(test "in a command, that raise is reported once and Tuna exits"
-  (let-values ([(status events) (exit-run "command")])
+(test "in a procedure the configuration calls, that raise is reported once and Tuna exits"
+  (let-values ([(status events) (exit-run "procedure")])
     (check-equal? 0 status)
     (check-equal? (cons "reported car" actions) events)))
 
@@ -116,7 +116,7 @@
     (test-runner:make-home! home (string-append "exit/" name ".ss"))
     (let ([r (program:start (program:tuna) home '() '())])
       (test-runner:wait-until (lambda () (member held (read-lines (string-append home "/events")))))
-      (program:signal! r (processes:signal int))
+      (program:signal! r 'int)
       (let-values ([(status output errors) (program:wait r)])
         (check-equal? "" errors)
         (values status (read-lines (string-append home "/events")))))))

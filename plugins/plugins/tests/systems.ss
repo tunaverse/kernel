@@ -118,17 +118,6 @@
   (check (runs-on? '(linux macos) 'macos))
   (check (not (runs-on? '(linux) 'macos))))
 
-(test "the plugins whose own code works on Linux only say so, and no other plugin names a system"
-  (let ([plugins (string-append tree "/plugins")])
-    (check-equal? '(machine sensors system-processes test-browser voice)
-      (sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
-        (filter (lambda (name)
-                  (let ([file (format "~a/~a/tuna.manifest" plugins name)])
-                    (let-values ([(lines systems) (read-manifest file (and (file-exists? file) (plugins-test:read-file file)))])
-                      (not (runs-on? systems 'macos)))))
-                (map string->symbol (filter (lambda (entry) (file-directory? (string-append plugins "/" entry)))
-                                            (directory-list plugins))))))))
-
 (test "the test runner runs no test file that imports a plugin for another system, and counts them at the end"
   (let ([remote (plugins-test:remote-folder "systems")])
     (let-values ([(status output errors)

@@ -1,4 +1,4 @@
-(import (test) (processes) (tuna version))
+(import (test) (plugins process) (tuna version))
 
 (define (string-suffix? suffix s)
   (let ([n (string-length suffix)] [m (string-length s)])
@@ -16,7 +16,6 @@
   (check (for-all hex-digit? (string->list commit))))
 
 (test "the version names a commit of the repository Tuna was built in"
-  (let-values ([(status output errors)
-                (processes:run "git" (list "cat-file" "-e" (string-append commit "^{commit}")) #f
-                  (processes:options [directory (path-parent (car (command-line)))]))])
+  (let-values ([(status output)
+                (run-program "git" (list "-C" (path-parent (car (command-line))) "cat-file" "-e" (string-append commit "^{commit}")))])
     (check-equal? 0 status)))

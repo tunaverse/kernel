@@ -1,23 +1,35 @@
 (import (tuna) (test) (test-runner) (plugins-test))
 
-(define tree (path-parent (test-runner:plugins-folder)))
-
 (define (start home forms results)
   (let-values ([(status result errors) (plugins-test:start-scenario home forms results)])
     (check-equal? 0 status)
     (check-equal? "" errors)
     result))
 
+;; Plugins that import one another, in a folder a local source names.
+(define folder (plugins-test:home-path "imports"))
+
+(for-each
+  (lambda (plugin)
+    (plugins-test:write-module! (format "~a/plugins/~a/src" folder (car plugin)) (list (car plugin)) (cdr plugin)))
+  '((first (import (second)) (define (who) 'first))
+    (second (import (third)) (define (who) 'second))
+    (third (define (who) 'third))
+    (lone (define (who) 'lone))
+    (top (import (first)) (define (who) 'top))))
+
 (test "at start, plugins only imported, by the configuration or by one another, come from the sources with no line"
-  (check-equal? '(#t)
-    (start (plugins-test:scenario "imported") `((source tuna (local ,tree)) (import (tuna) (hooks) (options) (tables)))
-      '((for-all (lambda (name) (and (memq name (plugins:installed)) #t)) '(hooks options tables scopes owned))))))
+  (check-equal? '((first second third) #f)
+    (start (plugins-test:scenario "imported") `((source imports (local ,folder)) (import (tuna) (first)))
+      '((filter (lambda (name) (memq name (plugins:installed))) '(first second third)) (and (memq 'lone (plugins:installed)) #t)))))
 
 (test "a module typed at the REPL installs the plugins its import reaches, and loads them"
-  (check (not (member '(which-key) (loaded-modules))))
-  (plugins-test:at-repl '(import (which-key)))
-  (check (member '(which-key) (loaded-modules)))
-  (check (memq 'which-key (plugins:installed))))
+  (plugins-test:at-repl `(source imports (local ,folder)))
+  (check (not (member '(top) (loaded-modules))))
+  (plugins-test:at-repl '(import (top)))
+  (check (member '(top) (loaded-modules)))
+  (check (member '(third) (loaded-modules)))
+  (check (memq 'top (plugins:installed))))
 
 (define (library-at version)
   (plugins-test:commit! "chez-pinned"

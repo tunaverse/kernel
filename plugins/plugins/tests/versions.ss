@@ -8,14 +8,13 @@
 
 (define (short commit) (substring commit 0 8))
 
-;; The plan's changes, pinned lines and held lines, after it is checked
-;; and written.
+;; The plan's changes and pinned lines, after it is checked and written.
 (define (update expression)
   `((define update-result
       (let ([plan ,expression])
         (plugins:check! plan)
         (plugins:write-plan! plan)
-        (list (plugins:plan-changes plan) (plugins:plan-pinned plan) (plugins:plan-held plan))))))
+        (list (plugins:plan-changes plan) (plugins:plan-pinned plan))))))
 
 (define (start home forms results)
   (let-values ([(status result errors) (plugins-test:start-scenario home forms results)])
@@ -37,12 +36,12 @@
   (let ([home (plugins-test:scenario "one")])
     (check-equal? '("a1" "b1") (start home `((source set (git ,url) (commit ,c1)) (import (tuna) (alpha) (beta))) '((alpha:who) (beta:who))))
     (let ([result (start home `(,@(configuration home) ,@(update '(plugins:plan-update 'alpha))) '(update-result))])
-      (check-equal? `(((,(format "plugin alpha: ~a" (short c2))) () ())) result))
+      (check-equal? `(((,(format "plugin alpha: ~a" (short c2))) ())) result))
     (check-equal? `(use-plugin alpha (commit ,c2)) (line-of home 'use-plugin 'alpha))
     (check-equal? `(source set (git ,url) (commit ,c1)) (line-of home 'source 'set))
     (check-equal? '("a2" "b1") (start home (configuration home) '((alpha:who) (beta:who))))
     (let ([result (start home `(,@(configuration home) ,@(update '(plugins:plan-update-source 'set))) '(update-result))])
-      (check-equal? `(((,(format "source set: ~a" (short c2)) "plugin alpha: follows its source again") () ())) result))
+      (check-equal? `(((,(format "source set: ~a" (short c2)) "plugin alpha: follows its source again") ())) result))
     (check-equal? '(use-plugin alpha) (line-of home 'use-plugin 'alpha))
     (check-equal? `(source set (git ,url) (commit ,c2)) (line-of home 'source 'set))
     (check-equal? '("a2" "b1") (start home (configuration home) '((alpha:who) (beta:who))))))
@@ -76,7 +75,7 @@
       (check (for-all (lambda (object) (member object (compiled-objects home "alpha"))) first-objects)))
     (let ([c3 (plugins-test:commit! "set" (list (who-plugin "alpha" "a3") (who-plugin "beta" "b3")))])
       (let ([result (start home `(,@(configuration home) ,@(update '(plugins:plan-update-all))) '(update-result))])
-        (check-equal? `(((,(format "source set: ~a" (short c3))) (alpha) ())) result))
+        (check-equal? `(((,(format "source set: ~a" (short c3))) (alpha))) result))
       (check-equal? '("a1" "b3") (start home `(,@(configuration home) (import (beta))) '((alpha:who) (beta:who)))))))
 
 (test "when a source moves, a line whose commit the new commit does not contain keeps its commit while one it contains follows the source again"
@@ -159,7 +158,7 @@
   (let ([home (plugins-test:scenario "follow-again")])
     (start home `((source set (git ,url) (commit ,c1) (pin)) (use-plugin alpha (commit ,c1) (pin)) (import (tuna))) '())
     (let ([tip (plugins-test:commit! "set" (list (who-plugin "alpha" "a7")))])
-      (check-equal? '((() (set alpha) ())) (start home `(,@(configuration home) ,@(update '(plugins:plan-update-all))) '(update-result)))
+      (check-equal? '((() (set alpha))) (start home `(,@(configuration home) ,@(update '(plugins:plan-update-all))) '(update-result)))
       (check-equal? `(use-plugin alpha (commit ,c1) (pin)) (line-of home 'use-plugin 'alpha))
       (let ([unpinned (map (lambda (form) (if (eq? (car form) 'use-plugin) (remove '(pin) form) form)) (configuration home))])
         (start home `(,@unpinned ,@(update '(plugins:plan-update-all))) '(update-result)))

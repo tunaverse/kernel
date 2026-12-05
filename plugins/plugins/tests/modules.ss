@@ -12,6 +12,7 @@
 (plugins-test:write-lib-module! '(shadowed) '((define (where) "lib/")))
 (write-plugin-module! "shadowed" '(shadowed) '((define (where) "the plugin")))
 (write-plugin-module! "other" '(other) '((define (name) 'other)))
+(plugins-test:write-module! (string-append plugins-folder "/other/tests/lib") '(other-test words) '((define (where) "the plugin's tests")))
 (write-plugin-module! "command-line" '(command-line) '((define (where) "the plugin")))
 (plugins-test:write-lib-module! '(tuna other) '((define (where) "lib/")))
 (plugins-test:write-lib-module! '(tuna extra) '((define (where) "lib/")))
@@ -45,8 +46,8 @@
       (map module-file '((start) (plugins files) (test-runner))))))
 
 (test "in a test run a module (x-test ...) is looked for in lib/, then in the tests/lib/ of plugin x"
-  (check-equal? #t (plugins-test:at-repl '(begin (import (design-tokens-test css)) (design-tokens-test/css:prefix? "a" "ab"))))
-  (check-equal? (plugins:module-source '(design-tokens)) (plugins:module-source '(design-tokens-test css)))
+  (check-equal? "the plugin's tests" (plugins-test:at-repl '(begin (import (other-test words)) (other-test/words:where))))
+  (check-equal? (plugins:module-source '(other)) (plugins:module-source '(other-test words)))
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (jobs-test words)) (jobs-test/words:where))))
   (check-equal? 'user (plugins:module-source '(jobs-test words))))
 
@@ -105,11 +106,12 @@
     (check (syntax-violation? c))
     (check-equal? (list (lib-file "redefine") 3 10) (plugins-test:reported-position c))))
 
+(plugins-test:write-lib-module! '(flags) '((define-syntax define-flag (syntax-rules () [(_ n) (define-public (n) #f)]))))
 (plugins-test:write-lib-module! '(macros)
-  '((import (options))
+  '((import (flags))
     (define-syntax define-command (syntax-rules () [(_ (n . f) b ...) (define-public (n . f) b ...)]))
     (define-syntax define-point (syntax-rules () [(_ n) (define-record-type n (fields x))]))
-    (define-syntax define-flag (syntax-rules () [(_ n) (options:define-option n #f boolean?)]))
+    (define-syntax define-flag (syntax-rules () [(_ n) (flags:define-flag n)]))
     (define-syntax def-const (syntax-rules () [(_ n v) (define n v)]))
     (define-flag verbose)
     (define-command (hello) "hello")

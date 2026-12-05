@@ -1,4 +1,4 @@
-(import (tuna) (test) (test-runner) (program) (processes) (tuna version))
+(import (tuna) (test) (test-runner) (program) (plugins process) (tuna version))
 
 (define (home name)
   (let ([folder (string-append (getenv "HOME") "/" name)])
@@ -22,9 +22,6 @@
   (suspend
     (lambda (resume)
       (fork-task (lambda (restore) (sleep (make-time 'time-duration (exact (round (* (mod seconds 1) 1e9))) (exact (floor seconds)))) (resume void))))))
-
-(define (seconds-now)
-  (let ([t (current-time 'time-monotonic)]) (+ (time-second t) (/ (time-nanosecond t) 1e9))))
 
 (test "--version prints the version and exits"
   (let-values ([(status output errors) (program:run (home "version") '("--version"))])
@@ -67,7 +64,7 @@
 (test "Tuna's own plugins are those beside the program, however it is started"
   (let* ([folder (home "copied")] [bin (string-append folder "/bin")] [installed (path-parent (program:tuna))])
     (define (shell program . arguments)
-      (let-values ([(status output errors) (processes:run program arguments)])
+      (let-values ([(status output) (run-program program arguments)])
         (check-equal? 0 status)))
     (shell "mkdir" "-p" bin)
     (shell "cp" (program:tuna) (string-append bin "/tuna"))
@@ -134,41 +131,24 @@
       (check-equal? 'refused (read-datum (string-append folder "/seen")))
       (check (not (file-exists? (string-append folder "/tuna/extra.so")))))))
 
-(test "exit's status is the process's, whichever thread calls it, even when input ends while exit actions run"
-  (let ([folder (home "slow")])
-    (write-file! (string-append folder "/.config/tuna/init.ss")
-      (string-append
-        "(import (tuna))\n(import (rename (only (chezscheme) sleep) (sleep chez:sleep)))\n"
-        "(on-exit (lambda () (chez:sleep (make-time 'time-duration 100000000 0))))\n(import (console))\n"))
-    (for-each
-      (lambda (form)
-        (let ([r (program:start (program:tuna) folder '() '())])
-          (program:send! r form)
-          (program:close-input! r)
-          (let-values ([(status output errors) (program:wait r)])
-            (check-equal? 4 status))))
-      '("(exit 4)\n" "(join-task (fork-task (lambda (restore) (exit 4))))\n"))))
-
-(test "the main thread writes and exits while the console waits for input"
-  (let ([folder (home "waiting")])
-    (write-file! (string-append folder "/.config/tuna/init.ss")
-      (string-append
-        "(import (tuna))\n(import (rename (only (chezscheme) sleep) (sleep chez:sleep)))\n"
-        "(fork-task (lambda (restore) (chez:sleep (make-time 'time-duration 200000000 0))\n"
-        "  (spawn-task (lambda (restore) (call-with-output-file (string-append (getenv \"HOME\") \"/posted\") (lambda (p) (write 'posted p)))))\n"
-        "  (chez:sleep (make-time 'time-duration 300000000 0))\n  (exit 5)))\n(import (console))\n"))
-    (let* ([started (seconds-now)] [r (program:start (program:tuna) folder '() '())])
-      (let-values ([(status output errors) (program:wait r)])
-        (check-equal? 5 status)
-        (check-equal? 'posted (read-datum (string-append folder "/posted")))
-        (check (< (- (seconds-now) started) 3))))))
+(test "exit's status is the process's, whichever thread calls it, while exit actions run"
+  (for-each
+    (lambda (name form)
+      (let ([folder (home name)])
+        (write-file! (string-append folder "/.config/tuna/init.ss")
+          (string-append
+            "(import (tuna))\n(import (rename (only (chezscheme) sleep) (sleep chez:sleep)))\n"
+            "(on-exit (lambda () (chez:sleep (make-time 'time-duration 100000000 0))))\n" form))
+        (let-values ([(status output errors) (program:run folder '())])
+          (check-equal? 4 status))))
+    '("slow-main" "slow-thread") '("(exit 4)\n" "(join-task (fork-task (lambda (restore) (exit 4))))\n")))
 
 (test "Tuna reads no standard input: with no configuration it runs until a signal ends it, SIGTERM as exit does"
   (let* ([folder (home "empty")] [r (program:start (program:tuna) folder '() '())])
     (program:send! r "(exit 6)\n")
     (pause-seconds 0.5)
     (check (not (program:ended? r)))
-    (program:signal! r (processes:signal term))
+    (program:signal! r 'term)
     (let-values ([(status output errors) (program:wait r)])
       (check-equal? 0 status)
       (check-equal? "" output)
@@ -186,8 +166,24 @@
 ;; The main thread of an idle Tuna waits for work, so the process reads as
 ;; sleeping.
 (define (sleeping? pid)
-  (let-values ([(status output errors) (processes:run "ps" (list "-o" "stat=" "-p" (number->string pid)))])
-    (eqv? #\S (find char-alphabetic? (string->list (utf8->string output))))))
+  (let-values ([(status output) (run-program "ps" (list "-o" "stat=" "-p" (number->string pid)))])
+    (eqv? #\S (find char-alphabetic? (string->list output)))))
+
+(test "with no init.ss, or an empty one, Tuna starts, reports nothing and runs until a signal ends it"
+  (for-each
+    (lambda (name text)
+      (let* ([folder (home name)] [init (string-append folder "/.config/tuna/init.ss")])
+        (delete-file init)
+        (when text (call-with-output-file init (lambda (p) (put-string p text))))
+        (let ([r (program:start (program:tuna) folder '() '())])
+          (test-runner:wait-until (lambda () (sleeping? (program:pid r))))
+          (check (not (program:ended? r)))
+          (program:signal! r 'term)
+          (let-values ([(status output errors) (program:wait r)])
+            (check-equal? 0 status)
+            (check-equal? "" output)
+            (check-equal? "" errors)))))
+    '("no-init" "empty-init") '(#f "")))
 
 (define (note-file-form name)
   (format "(call-with-output-file (string-append (getenv \"HOME\") \"/~a\") (lambda (p) (write '~a p)) 'replace)" name name))
@@ -199,7 +195,7 @@
     (let ([r (program:start (program:tuna) folder '() '())])
       (test-runner:wait-until (lambda () (file-exists? (string-append folder "/ready"))))
       (test-runner:wait-until (lambda () (sleeping? (program:pid r))))
-      (program:signal! r (processes:signal int))
+      (program:signal! r 'int)
       (let-values ([(status output errors) (program:wait r)])
         (check-equal? 0 status)
         (check-equal? "" errors)
@@ -212,9 +208,9 @@
     (let ([r (program:start (program:tuna) folder '() '())])
       (test-runner:wait-until (lambda () (file-exists? (string-append folder "/ready"))))
       (test-runner:wait-until (lambda () (sleeping? (program:pid r))))
-      (program:signal! r (processes:signal int))
+      (program:signal! r 'int)
       (test-runner:wait-until (lambda () (file-exists? (string-append folder "/exiting"))))
-      (program:signal! r (processes:signal int))
+      (program:signal! r 'int)
       (let-values ([(status output errors) (program:wait r)])
         (check-equal? 0 status)
         (check-equal? "" errors)))))

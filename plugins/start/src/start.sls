@@ -53,9 +53,8 @@
   --config=FILE         read FILE as the configuration, not ~/.config/tuna/init.ss
   --install [FILE]...   install what the configuration reaches, and what each test FILE imports, compile it
                         without running it, and exit
-  --update              move every line of this program's repository to this program's commit, update every
-                        other plugin and source that is not pinned, check the result as --install does, write it
-                        into the configuration, and exit
+  --update              move every plugin and source that is not pinned to its branch's newest commit, check the
+                        result as --install does, write it into the configuration, and exit
   --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
   --affected=BASE       with --test, skip each plugin's test file that reaches no plugin changed since the merge
                         base of BASE and HEAD

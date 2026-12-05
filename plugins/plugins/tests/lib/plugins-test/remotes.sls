@@ -17,47 +17,12 @@
 
 (define (%make! name)
   (case name
-    [("compat")
-     (list (plugins-test:commit! name (main "compat" '((define (who) "upstream compat") (define (buffer) "compat buffer")))))]
-    [("compat-fork")
-     (list (plugins-test:commit! name (main "compat" '((define (who) "bob's compat") (define (buffer) "bob's compat buffer")))))]
-    [("consult")
-     (list (plugins-test:commit! name (main "consult" '((import (compat)) (define (buffer) (compat:buffer))))))]
-    [("embark")
-     (plugins-test:commits! name
-       (map (lambda (version)
-              (append
-                (main "embark" '((import (options)) (define (act) "embark act") (options:define-option integrated #f boolean?)))
-                (list (cons "embark-consult/src/embark-consult.sls"
-                            (plugins-test:module-text
-                              `((import (embark) (consult) (options))
-                                (define (version) ,version)
-                                (options:set! embark:integrated #t)))))))
-            '("first" "newest")))]
-    [("sources")
-     (list (plugins-test:commit! name
-             (main "sources"
-               `((import)
-                 (plugin compat (git ,(url "compat")))
-                 (plugin consult (git ,(url "consult")))
-                 (plugin embark (git ,(url "embark")))
-                 (plugin embark-consult (git ,(url "embark")) (dir "embark-consult"))))))]
     [("vertico")
-     (let* ([main-commit (plugins-test:commit! name (main "vertico" '((import (options)) (options:define-option count 10 fixnum?))))]
-            [dev-commit (plugins-test:commit! name (main "vertico" '((import (options)) (options:define-option count 20 fixnum?))) "dev")])
+     (let* ([main-commit (plugins-test:commit! name (main "vertico" '((define (count) 10))))]
+            [dev-commit (plugins-test:commit! name (main "vertico" '((define (count) 20))) "dev")])
        ;; A clone checks out the branch the repository has checked out.
        (plugins-test:git! (plugins-test:remote-folder name) "checkout" "-q" "main")
        (list main-commit dev-commit))]
-    [("spell")
-     (plugins-test:commits! name
-       (map (lambda (folder)
-              (main "spell"
-                `((import (hooks) (options))
-                  (options:define-option language "en" string? "Dictionary used for checking.")
-                  (hooks:define-hook checked)
-                  (define (dictionary-path) (string-append ,folder (language)))
-                  (define (check path) (checked path) (list path (dictionary-path))))))
-            '("/usr/share/dict/" "/usr/share/hunspell/")))]
     [("empty")
      (list (plugins-test:commit! name (list (cons "src/other.sls" (plugins-test:module-text '((define (where) "not the main module")))))))]
     [("flaky")

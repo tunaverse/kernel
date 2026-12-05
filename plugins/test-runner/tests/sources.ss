@@ -4,8 +4,8 @@
   (map (lambda (form) (if (annotation? form) (annotation-stripped form) form)) (plugins:file-forms file)))
 
 (test "a test file's Tuna takes every plugin from the working tree the file is in, through a local source"
-  (check (member `(source tuna (local ,(path-parent (test-runner:plugins-folder)))) (forms (plugins:configuration-file))))
-  (check-equal? (path-parent (test-runner:plugins-folder)) (plugins:module-source '(buffers))))
+  (check (member `(source working-tree (local ,(path-parent (test-runner:plugins-folder)))) (forms (plugins:configuration-file))))
+  (check-equal? (path-parent (test-runner:plugins-folder)) (plugins:module-source '(test-runner))))
 
 (test "every test file's Tuna, and every Tuna a test starts, shares the run's store and compiled folder and finds test modules"
   (check-equal? (getenv "TUNA_STORE") (plugins:store))

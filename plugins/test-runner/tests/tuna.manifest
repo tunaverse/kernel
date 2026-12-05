@@ -3,3 +3,8 @@
   (commit "d89c87c3d9fad2f4ae853c01c5d8b333d8128dfa")
   (library-directories ("src" . "build/obj/src"))
   (build))
+(library chez-process
+  (git "https://github.com/jaybonthius/chez-process.git")
+  (commit "5736ae0823d837eedfe009a53926b5b494b84b28")
+  (library-directories ("src" . "build/obj/src"))
+  (build "make" "OBJ=." "src/process/libchez-process.so"))

@@ -1,11 +1,6 @@
-(import (tuna) (test) (test-runner) (processes))
+(import (tuna) (test) (test-runner) (start-test))
 
-(define (run-tuna home arguments)
-  (let-values ([(status output errors)
-                (processes:run (car (command-line)) arguments #f
-                  (processes:options [directory home] [environment (test-runner:home-environment home)]
-                                     [separate-stderr #t]))])
-    (values status (utf8->string output) (utf8->string errors))))
+(define (run-tuna home arguments) (start-test:run home arguments))
 
 (test "an ordinary start does not load test-runner"
   (let ([home (string-append (getenv "HOME") "/ordinary")])

@@ -132,15 +132,15 @@
              (directory-list folder)))
       '()))
 
-(test "tuna --install compiles the libraries a job's worker imports, which load only when a job starts, so no Tuna compiles them later"
-  (let ([home (plugins-test:scenario "worker-imports")] [folder (plugins-test:home-path "work" "zeta")]
-        [tree (path-parent (test-runner:plugins-folder))])
+(test "tuna --install compiles the libraries a body kept as data imports, as a job's worker is, which load only when the body first runs, so no Tuna compiles them later"
+  (let ([home (plugins-test:scenario "worker-imports")] [folder (plugins-test:home-path "work" "zeta")])
     (plugins-test:write-file! (string-append folder "/src/zeta.sls")
-      (plugins-test:module-text '((import (jobs))
-                                  (jobs:define-worker (inner input emit) (import (zeta inner)) (emit (inner-answer))))))
+      (plugins-test:module-text '((define-syntax define-later
+                                    (syntax-rules () [(_ (name) body ...) (define (name) (eval '(let () body ...)))]))
+                                  (define-later (inner) (import (zeta inner)) (inner-answer)))))
     (plugins-test:write-file! (string-append folder "/src/zeta/inner.sls")
       "(library (zeta inner) (export inner-answer) (import (chezscheme)) (define (inner-answer) 42))\n")
-    (plugins-test:write-scenario-init! home `((source tuna (local ,tree)) (import (tuna)) (use-plugin zeta (local ,folder))))
+    (plugins-test:write-scenario-init! home `((import (tuna)) (use-plugin zeta (local ,folder))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
       (check-equal? 0 status))
     (check-equal? 1 (length (files-named (plugins-test:scenario-file home ".cache") "inner.so")))))
