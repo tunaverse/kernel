@@ -1,5 +1,5 @@
 (define chez-directory (car (command-line-arguments)))
-(define library-roots '("lib/chez-lang/src" "lib/chez-ansi/src" "lib/chez-log/src" "lib/chez-progress/src"))
+(load "boot/library-roots.ss")
 (library-directories
   (cons '("src" . "build/obj/src")
         (map (lambda (root) (cons root (string-append "build/obj/" root))) library-roots)))

@@ -325,7 +325,10 @@
   ;; project's history can take minutes. A remote may refuse a commit that
   ;; no branch or tag ends at, as git's protocol lets it, so that submodule
   ;; takes its full history instead; when nothing was cloned, the shallow
-  ;; fetch's own failure is the one to report.
+  ;; fetch's own failure is the one to report. A clone can also fail after
+  ;; it began, so the remote is blamed only on git's message that the
+  ;; direct fetch of the commit failed; translated, that message is taken
+  ;; for any other failure.
   (define (fill-submodules! who url folder id prefix step)
     (for-each
       (lambda (path)
@@ -337,7 +340,10 @@
               (unless (file-exists? (string-append inside "/.git"))
                 (errorf who "git failed for ~a: ~a" url (let ([all (lines output)]) (if (null? all) "" (car (last-pair all))))))
               (call-with-install-step "Fetching" "Fetched"
-                (format "~a ~a with its full history, as its remote refused a shallow fetch" id name)
+                (format "~a ~a with its full history, as ~a" id name
+                  (if (exists (lambda (line) (string-suffix? "Direct fetching of that commit failed." line)) (lines output))
+                      "its remote refused a shallow fetch"
+                      "a shallow fetch failed"))
                 (lambda (full)
                   (git who url "-C" inside "fetch" "--quiet" "--unshallow" "--tags" "origin" "+refs/heads/*:refs/remotes/origin/*")
                   (git who url "-C" folder "submodule" "--quiet" "update" "--" path)))))

@@ -1,5 +1,6 @@
 (define object-root "build/obj")
-(define source-roots '("src" "lib/chez-lang/src" "lib/chez-ansi/src" "lib/chez-log/src" "lib/chez-progress/src"))
+(load "boot/library-roots.ss")
+(define source-roots (cons "src" library-roots))
 (library-directories
   (map (lambda (root) (cons root (string-append object-root "/" root)))
        source-roots))

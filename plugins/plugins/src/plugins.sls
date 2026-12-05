@@ -423,15 +423,14 @@
     (case (origin-kind o)
       [(git)
        (unless (hashtable-contains? held (origin-folder o))
+        (note-phase! (symbol->string (origin-name o)))
         (let ([fd (call-off-main
                    (lambda ()
                      (use-entry! who (origin-folder o)
                        (lambda (folder)
-                         (call-with-install-step "Unpacking" "Unpacked" (symbol->string (origin-name o))
-                           (lambda (step)
-                             (update-repository! who store-root (origin-address o) #f
-                               (lambda ()
-                                 (fill-plugin-folder! who store-root (origin-address o) (origin-commit o) (origin-dir o) folder)))))
+                         (update-repository! who store-root (origin-address o) #f
+                           (lambda ()
+                             (fill-plugin-folder! who store-root (origin-address o) (origin-commit o) (origin-dir o) folder)))
                          (run-build! who 'plugin (origin-name o) folder #f program
                            (format "~a/~a.log" (build-log-folder) (origin-name o)))
                          (check-main-module who (origin-name o) (string-append folder "/src"))))))])
@@ -1678,8 +1677,6 @@
         (let-values ([(status output errors) (run-program-apart "env" arguments)])
           (values status (string-append output (report-lines errors)))))))
 
-  ;; tuna --update shows the check's steps as they happen, and its reports
-  ;; reach the terminal with them.
   (define (check-plan-showing-steps! p)
     (run-check! p (lambda (arguments) (run-program-showing-errors "env" arguments))))
 
@@ -2155,3 +2152,5 @@
   (configuration-loaded))
 
 (define (repl-owner) '(repl))
+
+(on-exit stop-showing-steps!)

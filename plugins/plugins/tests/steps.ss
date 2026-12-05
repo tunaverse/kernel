@@ -1,5 +1,5 @@
 (import (tuna) (test) (plugins-test) (plugins process)
-        (only (process) open-pty pty-input-port pty-close! spawn-process process-options process-wait))
+        (only (process) open-pty pty-input-port pty-close! spawn-process process-options process-wait process-signal!))
 
 ;; A remote's submodule over file:// is refused unless allowed; the same
 ;; variables can make git speak protocol version 0, in which a remote
@@ -18,9 +18,6 @@
 
 (define version-0 (git-settings '("protocol.file.allow" . "always") '("protocol.version" . "0")))
 
-;; A library with a build and a submodule pinned at a commit that no
-;; branch ends at, and a plugin whose manifest names the library; the
-;; library's commit and the submodule's.
 (define (library-with-submodule! name build-forms)
   (let* ([sub (string-append name "-sub")]
          [pinned (plugins-test:commit! sub (list (cons "file" "pinned\n")))])
@@ -60,8 +57,6 @@
           '("  Installing plugins and libraries\n"
             "    Fetching steps-plain-user\n"
             "     Fetched steps-plain-user  "
-            "   Unpacking steps-plain-user\n"
-            "    Unpacked steps-plain-user  "
             "    Fetching steps-plain\n"
             "     Fetched steps-plain  "
             "    Fetching steps-plain submodules\n"
@@ -72,6 +67,7 @@
             "   Compiling "
             "    Compiled "
             "    Finished 1 plugin and 1 library  "))
+        (check (not (plugins-test:contains? errors "Unpacking")))
         (check (not (plugins-test:contains? errors "\x1b;"))))
       (check-equal? "true" (git-in (submodule-folder home "steps-plain" commit) "rev-parse" "--is-shallow-repository"))
       (check-equal? pinned (git-in (submodule-folder home "steps-plain" commit) "rev-parse" "HEAD")))))
@@ -99,26 +95,102 @@
       (check (plugins-test:contains? output "plugin steps-failing-user cannot be installed"))
       (check (plugins-test:contains? errors ", 1 failed  ")))))
 
+(define (terminal-install home)
+  (let ([environment (plugins-test:scenario-environment home #f
+                       (append file-allowed '(("CI" . #f) ("NO_COLOR" . #f) ("TERM" . "xterm-256color"))))]
+        [pty (open-pty 24 120)])
+    (values
+      (spawn-process "sh"
+        (list "-c"
+          (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} ~a --install"
+            (shell-quote home)
+            (map car (filter (lambda (entry) (not (cdr entry))) environment))
+            (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
+            (shell-quote (car (command-line)))))
+        (process-options [pty pty]))
+      pty)))
+
+(define (rest-of-pty pty)
+  (let ([bytes (get-bytevector-all (pty-input-port pty))])
+    (if (eof-object? bytes) "" (utf8->string bytes))))
+
+(define (last-index text part)
+  (let loop ([i (- (string-length text) (string-length part))])
+    (cond
+      [(< i 0) #f]
+      [(string=? part (substring text i (+ i (string-length part)))) i]
+      [else (loop (- i 1))])))
+
 (test "on a terminal tuna --install draws a live region with a count and a timer, then leaves the finished steps' lines"
   (library-with-submodule! "steps-live" '((sleep (make-time 'time-duration 0 2))))
-  (let* ([home (scenario-using! "steps-live")]
-         [environment (plugins-test:scenario-environment home #f
-                        (append file-allowed '(("CI" . #f) ("NO_COLOR" . #f) ("TERM" . "xterm-256color"))))]
-         [pty (open-pty 24 120)]
-         [p (spawn-process "sh"
-              (list "-c"
-                (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} ~a --install"
-                  (shell-quote home)
-                  (map car (filter (lambda (entry) (not (cdr entry))) environment))
-                  (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
-                  (shell-quote (car (command-line)))))
-              (process-options [pty pty]))]
-         [text (let ([bytes (get-bytevector-all (pty-input-port pty))])
-                 (if (eof-object? bytes) "" (utf8->string bytes)))])
-    (process-wait p)
-    (pty-close! pty)
-    (check (plugins-test:contains? text "plugins and libraries 1/2 "))
+  (let-values ([(p pty) (terminal-install (scenario-using! "steps-live"))])
+    (let ([text (rest-of-pty pty)])
+      (process-wait p)
+      (pty-close! pty)
+      (check (plugins-test:contains? text "plugins and libraries 1/2 "))
     (check (plugins-test:contains? text "steps-live "))
     (check (plugins-test:contains? text "\x1b;[J"))
     (check (plugins-test:contains? text "Built\x1b;[0m steps-live  "))
-    (check (plugins-test:contains? text "Finished\x1b;[0m 1 plugin and 1 library  "))))
+      (check (plugins-test:contains? text "Finished\x1b;[0m 1 plugin and 1 library  ")))))
+
+;; The build runs on, holding the terminal, until its sleep ends.
+(test "SIGTERM during tuna --install on a terminal erases the live region before Tuna ends"
+  (library-with-submodule! "steps-term" '((sleep (make-time 'time-duration 0 4))))
+  (let-values ([(p pty) (terminal-install (scenario-using! "steps-term"))])
+    (let ([region-row "Installing\x1b;[0m plugins and libraries "])
+      (let read-until-drawn ([text ""])
+        (if (plugins-test:contains? text "Building\x1b;[0m steps-term ")
+            (begin
+              (process-signal! p 'term)
+              (let ([text (string-append text (rest-of-pty pty))])
+                (process-wait p)
+                (pty-close! pty)
+                (check (< (last-index text region-row) (last-index text "\x1b;[J")))))
+            (let ([bytes (get-bytevector-some (pty-input-port pty))])
+              (check (not (eof-object? bytes)))
+              (unless (eof-object? bytes)
+                (read-until-drawn (string-append text (utf8->string bytes))))))))))
+
+(define (plugin-repository! name forms)
+  (plugins-test:commit! name (list (cons (format "src/~a.sls" name) (plugins-test:module-text forms)))))
+
+(define (installed-scenario! name)
+  (plugin-repository! name '((define (who) "first")))
+  (let ([home (plugins-test:scenario name)])
+    (plugins-test:write-scenario-init! home
+      `((import (tuna)) (use-plugin ,(string->symbol name) (git ,(plugins-test:remote-url name)))))
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f file-allowed)])
+      (check-equal? 0 status))
+    home))
+
+(define (line-commit home name)
+  (let ([line (find (lambda (form) (and (pair? form) (eq? (car form) 'use-plugin) (eq? (cadr form) name)))
+                    (plugins-test:scenario-forms home))])
+    (cadr (assq 'commit (cddr line)))))
+
+(test "tuna --update shows its check as plain lines: the check for updates, the changes, the new configuration's install, and what it wrote"
+  (let* ([home (installed-scenario! "steps-update")]
+         [tip (plugin-repository! "steps-update" '((define (who) "second")))])
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--update") #f file-allowed)])
+      (check-equal? 0 status)
+      (check (plugins-test:contains? output (format "plugin steps-update: ~a\n" (substring tip 0 8))))
+      (let ([positions (map (lambda (line) (last-index errors line))
+                            '("    Checking for updates\n"
+                              "     Checked for updates  "
+                              "  Installing plugins and libraries\n"
+                              "    Finished 1 plugin and 0 libraries  "
+                              "     Updated init.ss, 1 line changed  "))])
+        (check (and (for-all values positions) (apply < positions))))
+      (check-equal? tip (line-commit home 'steps-update)))))
+
+(test "a tuna --update whose new configuration does not compile shows the check's report and changes nothing"
+  (let* ([home (installed-scenario! "steps-broken")]
+         [installed (line-commit home 'steps-broken)])
+    (plugin-repository! "steps-broken" '((define)))
+    (let-values ([(status output errors) (plugins-test:run-scenario home '("--update") #f file-allowed)])
+      (check-equal? 1 status)
+      (check (plugins-test:contains? errors "     Checked for updates  "))
+      (check (plugins-test:contains? errors "module (steps-broken) does not compile"))
+      (check (plugins-test:contains? errors "the new configuration does not compile"))
+      (check (not (plugins-test:contains? errors "Updated init.ss")))
+      (check-equal? installed (line-commit home 'steps-broken)))))

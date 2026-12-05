@@ -24,7 +24,7 @@ if [ -d "$source" ]; then
 else
   git clone https://github.com/jaybonthius/tuna "$source"
 fi
-git -C "$source" submodule update --init lib/chez-lang lib/chez-ansi lib/chez-log lib/chez-progress
+git -C "$source" submodule update --init -- lib
 make -C "$source" exe SCHEME="$scheme"
 commit=$(git -C "$source" rev-parse HEAD)
 mkdir -p "$HOME/.local/bin" "$config"
