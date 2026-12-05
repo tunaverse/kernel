@@ -172,15 +172,22 @@
 ;; The folder holding plugins/ above a test file: Tuna's own tests sit in
 ;; its tests/, a plugin's in plugins/NAME/tests/, and a test's own test
 ;; files deeper in either.
+;; A folder's name alone does not tell: a working tree may itself be
+;; checked out in a folder named plugins, as a repository of that name is.
 (define (%working-tree file)
   (let* ([tests (%tests-folder file)] [owner (path-parent tests)])
-    (if (string=? (path-last (path-parent owner)) "plugins")
+    (if (and (string=? (path-last (path-parent owner)) "plugins") (%plugin-folder? owner))
         (path-parent (path-parent owner))
         (let up ([folder owner])
           (cond
             [(member folder '("" "/")) owner]
-            [(and (not (string=? (path-last folder) "plugins")) (file-directory? (string-append folder "/plugins"))) folder]
+            [(and (file-directory? (string-append folder "/plugins"))
+                  (not (%plugin-folder? (string-append folder "/plugins"))))
+             folder]
             [else (up (path-parent folder))])))))
+
+(define (%plugin-folder? folder)
+  (file-exists? (format "~a/src/~a.sls" folder (path-last folder))))
 
 (define (%source-line tree) `(source working-tree (local ,tree)))
 
