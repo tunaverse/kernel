@@ -1,9 +1,6 @@
 [submodule "lib/chez-lang"]
 	path = lib/chez-lang
 	url = https://github.com/jaybonthius/chez-lang.git
-[submodule "plugins/treesit/nvim-treesitter"]
-	path = plugins/treesit/src/treesit/nvim-treesitter
-	url = https://github.com/nvim-treesitter/nvim-treesitter.git
 [submodule "lib/chez-ansi"]
 	path = lib/chez-ansi
 	url = https://github.com/jaybonthius/chez-ansi.git
