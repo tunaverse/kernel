@@ -180,13 +180,16 @@
     (join-task canceller)
     (check-equal? me cancelled)))
 
+;; A raise on another thread is reported by a task it queues on the main
+;; thread, which may run after the join returns.
 (test "a running-task canceller is made on the main thread"
   (check-equal? 1
     (length
       (test-runner:reports-during
         (lambda ()
           (check-raises assertion-violation?
-            (test-runner:join (fork-task (lambda (restore) (test-runner:running-task-canceller))))))))))
+            (test-runner:join (fork-task (lambda (restore) (test-runner:running-task-canceller))))))
+        1))))
 
 (test "run-paths is #t only when every file it names passes"
   (check-equal? #t (test-runner:run-paths '("runner/tests/passes.ss")))
