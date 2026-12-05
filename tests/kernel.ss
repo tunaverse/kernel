@@ -101,16 +101,24 @@
     (check-equal? '(cancelled two) (ended t))
     (check-equal? '(masked-work-done restore-let-it-in second-masked-work-done after-mask) (reverse log))))
 
+;; A cancel or a stop that comes while a task is still queued ends it
+;; unstarted, so the tests of what lands in a running task wait until the
+;; task is inside the code they are about.
 (test "code that holds no restore of its caller's mask never unmasks the caller"
-  (let ([t (spawn-task
-             (lambda (restore)
-               (call-with-cancellation-masked
-                 (lambda (outer)
-                   (call-with-cancellation-masked
-                     (lambda (inner)
-                       (inner (lambda () (spin-for 20000000)))))
-                   'masked-to-the-end))))])
-    (fork-task (lambda (restore) (sleep-ms 5) (cancel-task t)))
+  (let* ([inside (box #f)] [cancelled (box #f)]
+         [t (spawn-task
+              (lambda (restore)
+                (call-with-cancellation-masked
+                  (lambda (outer)
+                    (call-with-cancellation-masked
+                      (lambda (inner)
+                        (inner (lambda () (set-box! inside #t) (let loop () (unless (unbox cancelled) (loop)))))))
+                    'masked-to-the-end))))])
+    (fork-task
+      (lambda (restore)
+        (when (wait-on-thread (lambda () (unbox inside)) t)
+          (cancel-task t)
+          (set-box! cancelled #t))))
     (check-equal? '(returned (masked-to-the-end)) (ended t))))
 
 (test "a task spawned from masked code starts masked, and its restore unmasks it"
@@ -124,16 +132,16 @@
     (check-equal? '(cancelled x) (ended started))))
 
 (test "a stop lands through masks and handlers, and its winders run masked"
-  (let* ([log '()]
+  (let* ([log '()] [inside (box #f)]
          [t (spawn-task
               (lambda (restore)
                 (call-with-cancellation-masked
                   (lambda (restore)
                     (dynamic-wind
                       void
-                      (lambda () (guard (c [#t (set! log (cons 'caught log))]) (spin)))
+                      (lambda () (guard (c [#t (set! log (cons 'caught log))]) (set-box! inside #t) (spin)))
                       (lambda () (set! log (cons 'winder log))))))))])
-    (fork-task (lambda (restore) (sleep-ms 5) (stop-task t)))
+    (fork-task (lambda (restore) (when (wait-on-thread (lambda () (unbox inside)) t) (stop-task t))))
     (check-equal? '(stopped #f) (ended t))
     (check-equal? '(winder) log)))
 
@@ -431,14 +439,14 @@
     (as-test-owner (lambda () (advice-remove! report slow)))))
 
 (test "while a stop unwinds a task, each winder runs as the owner of its own code"
-  (let* ([o '(stopped inside)] [seen #f] [before (current-owner)]
+  (let* ([o '(stopped inside)] [seen #f] [before (current-owner)] [inside (box #f)]
          [t (spawn-task
               (lambda (restore)
                 (dynamic-wind
                   void
-                  (lambda () (call-as-owner o spin))
+                  (lambda () (call-as-owner o (lambda () (set-box! inside #t) (spin))))
                   (lambda () (set! seen (current-owner))))))])
-    (fork-task (lambda (restore) (sleep-ms 5) (stop-task t)))
+    (fork-task (lambda (restore) (when (wait-on-thread (lambda () (unbox inside)) t) (stop-task t))))
     (join-task t)
     (check-equal? before seen)))
 
@@ -520,19 +528,20 @@
   (write-module! "winders"
     (string-append
       "#!tuna\n"
-      "(define (slow-in log) (fork-task (lambda (restore) (dynamic-wind (lambda () (let loop ([i 0]) (when (< i 50000000) (loop (+ i 1)))) (set-box! log '(in))) (lambda () (let loop () (loop))) (lambda () (set-box! log (cons 'out (unbox log))))))))\n"
+      "(define (slow-in log sent) (fork-task (lambda (restore) (dynamic-wind (lambda () (set-box! log 'entering) (let loop () (unless (unbox sent) (loop))) (set-box! log '(in))) (lambda () (let loop () (loop))) (lambda () (set-box! log (cons 'out (unbox log))))))))\n"
       "(define (stuck log) (fork-task (lambda (restore) (dynamic-wind (lambda () (set-box! log 'in) (let loop () (loop))) void void))))\n"))
   (load-named '(winders))
-  (let ([env (environment '(winders))] [log (box #f)])
-    (let ([t (as-test-owner (lambda () ((eval 'winders:slow-in env) log)))])
-      (sleep-ms 5)
+  (let ([env (environment '(winders))] [log (box #f)] [sent (box #f)])
+    (let ([t (as-test-owner (lambda () ((eval 'winders:slow-in env) log sent)))])
+      (test-runner:wait-until (lambda () (eq? 'entering (unbox log))))
       (stop-task t)
+      (set-box! sent #t)
       (check-equal? '(stopped #f) (ended t))
       (check-equal? '(out in) (unbox log)))
     (let ([t (as-test-owner (lambda () ((eval 'winders:stuck env) log)))])
       (test-runner:wait-until (lambda () (eq? 'in (unbox log))))
       (stop-task t)
-      (sleep-ms 20)
+      (test-runner:wait-until (lambda () (not (task-request t))))
       (check-equal? 'running (task-state t))
       (stop-task t)
       (check-equal? '(stopped #f) (ended t)))))
