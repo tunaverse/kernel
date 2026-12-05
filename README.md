@@ -7,7 +7,7 @@ An extensible computing environment written in Chez Scheme.
 On Linux and macOS, install Tuna with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/chez-tuna/tuna/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/tunaverse/tuna/main/install.sh | sh
 ```
 
-Tuna needs Linux with glibc 2.34 or later, or macOS 11 or later. For plugins, see [chez-tuna/plugins](https://github.com/chez-tuna/plugins).
+Tuna needs Linux with glibc 2.34 or later, or macOS 11 or later. For plugins, see [tunaverse/plugins](https://github.com/tunaverse/plugins).
