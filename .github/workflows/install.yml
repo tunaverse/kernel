@@ -1,0 +1,51 @@
+name: install
+# Installs the newest release with install.sh on each system Tuna
+# supports, where no Chez is installed, and starts it with no
+# configuration and with one; and builds main from source.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  install:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-x86-64, runner: ubuntu-24.04, container: 'almalinux:9'}
+          - {name: linux-arm64, runner: ubuntu-24.04-arm, container: 'almalinux:9'}
+          - {name: macos-arm64, runner: macos-26}
+          - {name: macos-x86-64, runner: macos-26-intel}
+    steps:
+      - if: runner.os == 'Linux'
+        run: dnf -y install git tar
+      - uses: actions/checkout@v7
+      - name: Install
+        run: sh install.sh
+      - name: Start
+        run: |
+          ~/.local/bin/tuna --version
+          ~/.local/bin/tuna --install
+          mkdir -p ~/.config/tuna
+          echo '(import (tuna)) (exit 3)' > ~/.config/tuna/init.ss
+          status=0
+          ~/.local/bin/tuna < /dev/null || status=$?
+          [ "$status" = 3 ]
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - name: Install from source
+        run: sh install.sh --build
+      - run: ~/.local/bin/tuna --version
