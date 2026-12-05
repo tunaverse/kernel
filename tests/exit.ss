@@ -1,4 +1,4 @@
-(import (tuna) (test) (test-runner) (program))
+(import (tuna) (test) (test-runner) (start-test))
 
 (define (read-lines file)
   (if (file-exists? file)
@@ -13,7 +13,7 @@
 (define (exit-run name)
   (let ([home (string-append (getenv "HOME") "/" name)])
     (test-runner:make-home! home (string-append "exit/" name ".ss"))
-    (let-values ([(status output errors) (program:run home '())])
+    (let-values ([(status output errors) (start-test:run home '())])
       (check-equal? "" errors)
       (values status (read-lines (string-append home "/events"))))))
 
@@ -102,7 +102,7 @@
 (test "restart runs the exit actions, then starts the same program with the same arguments and none of the old one's open files"
   (let ([home (string-append (getenv "HOME") "/restart")])
     (test-runner:make-home! home "exit/restart.ss")
-    (let-values ([(status output errors) (program:run home '("--plain"))])
+    (let-values ([(status output errors) (start-test:run home '("--plain"))])
       (check-equal? "" errors)
       (check-equal? 3 status)
       (check-equal? '("started with (\"--plain\")" "held file open" "exit action"
@@ -114,10 +114,10 @@
 (define (interrupted-run name held)
   (let ([home (string-append (getenv "HOME") "/" name)])
     (test-runner:make-home! home (string-append "exit/" name ".ss"))
-    (let ([r (program:start (program:tuna) home '() '())])
+    (let ([r (start-test:start (start-test:tuna) home '() '())])
       (test-runner:wait-until (lambda () (member held (read-lines (string-append home "/events")))))
-      (program:signal! r 'int)
-      (let-values ([(status output errors) (program:wait r)])
+      (start-test:signal! r 'int)
+      (let-values ([(status output errors) (start-test:wait r)])
         (check-equal? "" errors)
         (values status (read-lines (string-append home "/events")))))))
 

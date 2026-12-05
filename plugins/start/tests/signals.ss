@@ -11,7 +11,7 @@
         (put-string p "(on-exit (lambda () (call-with-output-file (string-append (getenv \"HOME\") \"/exited\") (lambda (p) (write 'yes p)) 'replace)))\n")
         (put-string p "(call-with-output-file (string-append (getenv \"HOME\") \"/started\") (lambda (p) (write 'yes p)) 'replace)\n"))
       'replace)
-    (let ([tuna (start-test:start home '())])
+    (let ([tuna (start-test:start (start-test:tuna) home '() '())])
       (test-runner:wait-until (lambda () (file-exists? (file home "started"))))
       (start-test:signal! tuna signal)
       (let-values ([(status output errors) (start-test:wait tuna)])

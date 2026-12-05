@@ -5,8 +5,6 @@
 (define (write-file! path text)
   (call-with-output-file path (lambda (p) (put-string p text)) 'replace))
 
-(define (run-tuna home arguments) (start-test:run home arguments))
-
 (define (files-under folder)
   (let walk ([folder folder])
     (apply append
@@ -29,7 +27,7 @@
     (let ([before (files-under home)])
       (for-each
         (lambda (arguments)
-          (let-values ([(status output errors) (run-tuna home arguments)])
+          (let-values ([(status output errors) (start-test:run home arguments)])
             (check-equal? 0 status)
             (check (usage? output))
             (check-equal? "" errors)
@@ -39,7 +37,7 @@
 (test "in an empty home, --help writes nothing but the compiled modules of start and the plugin manager"
   (let ([home (home-path "empty")])
     (mkdir home)
-    (let-values ([(status output errors) (run-tuna home '("--help"))])
+    (let-values ([(status output errors) (start-test:run home '("--help"))])
       (check-equal? 0 status)
       (check (usage? output))
       (check-equal? '()
@@ -54,6 +52,6 @@
 (test "--help after --test is a path for the runner, not a request for the usage"
   (let ([home (home-path "help-after-test")])
     (test-runner:make-home! home)
-    (let-values ([(status output errors) (run-tuna home '("--test" "--help"))])
+    (let-values ([(status output errors) (start-test:run home '("--test" "--help"))])
       (check (not (usage? output)))
       (check (not (= 0 status))))))

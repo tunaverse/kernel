@@ -1084,7 +1084,7 @@
           (begin-operation!)
           (forget-origins!)
           ;; Every git source gets its commit, so a source no plugin is
-          ;; taken from yet is recorded and reported too.
+          ;; taken from yet is recorded too.
           (for-each (lambda (s) (when (line-clause s 'git) (guard (c [(not (cancelled? c)) (void)]) (source-commit! s))))
                     configuration-sources)
           ;; A line's plugin is installed even where lib/ replaces its

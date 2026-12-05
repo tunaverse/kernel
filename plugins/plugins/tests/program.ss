@@ -1,8 +1,5 @@
 (import (tuna) (test) (test-runner) (plugins-test) (plugins process))
 
-;; A copy of the repository the program was built from, whose plugins
-;; commit follows a commit that changes the program's own files: no update
-;; or start compares a source with the program that runs it.
 (define program
   (let-values ([(status output) (run-program (car (command-line)) '("--version"))])
     (let* ([version (plugins-test:string-trim (substring output 5 (string-length output)))]

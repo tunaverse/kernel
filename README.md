@@ -10,9 +10,9 @@ curl -fsSL https://raw.githubusercontent.com/jaybonthius/tuna/main/install.sh | 
 
 ## Requirements
 
-Linux, glibc 2.34, threaded Chez Scheme 10.4.1 or later, git 2.3, a C compiler, make, libtinfo development files.
+Linux, glibc 2.34, threaded Chez Scheme 10.4.1 or later, git 2.13, a C compiler, make, libtinfo development files.
 
-macOS, Xcode command-line tools, threaded Chez Scheme 10.4.1 or later, git 2.3, make.
+macOS, Xcode command-line tools, threaded Chez Scheme 10.4.1 or later, git 2.13, make.
 
 Optional; a plugin also needs what its imports need; the install loads all but test-browser and system-processes:
 

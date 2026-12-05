@@ -47,6 +47,17 @@
   (check-equal? "proofing" (spell:language))
   (check-equal? '(((proofing) override) ((spell) define)) (changes-of spell:language)))
 
+(test "a module's docstring is its definition's documentation, and a redefinition brings its own and keeps the advice"
+  (check-equal? "Saves the file at a path." (definition-documentation saver:save!))
+  (advice-add! saver:save! announce)
+  (eval-in-module '(define (save! path) "Saves quietly." (string-append path "!")) '(saver))
+  (check-equal? "Saves quietly." (definition-documentation saver:save!))
+  (check-equal? "<a!>" (saver:save! "a"))
+  (eval-in-module '(define (save! path) path) '(saver))
+  (check-equal? #f (definition-documentation saver:save!))
+  (advice-remove! saver:save! announce)
+  (check-equal? '(((saver) define)) (changes-of saver:save!)))
+
 (test "advice wraps the definition in effect, the newest outermost, and changes are listed newest first"
   (define (bracket save! path) (string-append "[" (save! path) "]"))
   (call-as-owner first (lambda () (advice-add! saver:save! announce)))

@@ -6,7 +6,6 @@
     (check-equal? "" errors)
     result))
 
-;; Plugins that import one another, in a folder a local source names.
 (define folder (plugins-test:home-path "imports"))
 
 (for-each
