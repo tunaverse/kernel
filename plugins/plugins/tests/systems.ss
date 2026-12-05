@@ -64,8 +64,11 @@
   (check (plugins-test:contains? errors (format "elsewhere is not loaded on ~a: it works on ~a only" plugins:system other)))
   (check (plugins-test:contains? errors "variable elsewhere:setting is not bound")))
 
+;; A test file needs the test library, which the run's own store
+;; already holds, so the nested run takes that store and need not fetch
+;; it.
 (test "an install for test files counts the test files skipped"
-  (let-values ([(status output errors) (plugins-test:run-scenario home (list "--install" test-file))])
+  (let-values ([(status output errors) (plugins-test:run-scenario home (list "--install" test-file) 'shared)])
     (check-equal? 0 status)
     (check (plugins-test:contains? errors "nor what imports them: 1 plugin, 1 test file and 1 module of lib/"))))
 
@@ -122,7 +125,8 @@
   (let ([remote (plugins-test:remote-folder "systems")])
     (let-values ([(status output errors)
                   (plugins-test:run-scenario (plugins-test:scenario "systems-runner")
-                    (list "--test" (string-append remote "/plugins/uses-elsewhere") (string-append remote "/plugins/here")))])
+                    (list "--test" (string-append remote "/plugins/uses-elsewhere") (string-append remote "/plugins/here"))
+                    'shared)])
       (check-equal? 0 status)
       (check (plugins-test:contains? output "/plugins/here/tests/uses-here.ss"))
       (check (not (plugins-test:contains? output "uses-elsewhere.ss")))

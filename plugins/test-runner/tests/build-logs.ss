@@ -15,7 +15,7 @@
 
 (test "an install that fails prints the log of each build that failed, which goes with the run's folder"
   (let-values ([(status output errors)
-                (plugins-test:run-scenario (plugins-test:scenario "build-logs") (list "--test" (string-append tree "/plugins/loud")))])
+                (plugins-test:run-scenario (plugins-test:scenario "build-logs") (list "--test" (string-append tree "/plugins/loud")) 'shared)])
     (check (not (= 0 status)))
     (check (plugins-test:contains? output "FAIL install"))
     (check (plugins-test:contains? output "/builds/libraries/chez-loud.log\nbuild of "))
