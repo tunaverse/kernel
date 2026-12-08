@@ -1,7 +1,7 @@
 #!/bin/sh
 # Usage: install.sh [--build]
 set -eu
-repository=https://github.com/tunaverse/tuna
+repository=https://github.com/tunaverse/kernel
 program=$HOME/.local/share/tuna/program
 
 build=
