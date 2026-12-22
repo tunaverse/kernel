@@ -122,15 +122,19 @@
         (string-append "set -e\n" (%home-script home #f)
           (format "printf '%s' ~a > ~a\n" (shell-quote (apply string-append (map %source-text trees)))
             (shell-quote (string-append home "/.config/tuna/init.ss")))))
-      (let ([status
-             (%run-script
-               (format "cd ~a && exec env~{ -u ~a~}~{ ~a~} ~a --install~{ ~a~} >~a 2>&1\n"
-                 (shell-quote home)
-                 (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))
-                 (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry))))
-                      (filter cdr (home-environment home)))
-                 (shell-quote (normal-path (car (command-line)))) (map shell-quote files)
-                 (shell-quote (string-append root "/install.out"))))])
+      ;; The command names every test file. %run-script hands its script to
+      ;; the shell as one argument, which Linux refuses at 128 KB, so the
+      ;; shell reads this one from a file.
+      (call-with-output-file (string-append root "/install.sh")
+        (lambda (p)
+          (fprintf p "cd ~a && exec env~{ -u ~a~}~{ ~a~} ~a --install~{ ~a~} >~a 2>&1\n"
+            (shell-quote home)
+            (map car (filter (lambda (entry) (not (cdr entry))) (home-environment home)))
+            (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry))))
+                 (filter cdr (home-environment home)))
+            (shell-quote (normal-path (car (command-line)))) (map shell-quote files)
+            (shell-quote (string-append root "/install.out")))))
+      (let ([status (%run-script (format ". ~a\n" (shell-quote (string-append root "/install.sh"))))])
         (let ([output (if (file-exists? (string-append root "/install.out")) (read-text-file (string-append root "/install.out")) "")])
           (if (eqv? status 0)
               #t
