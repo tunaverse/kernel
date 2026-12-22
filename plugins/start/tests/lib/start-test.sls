@@ -23,8 +23,6 @@
       [(member (caar changes) seen) (loop (cdr changes) seen added)]
       [else (loop (cdr changes) (cons (caar changes) seen) (if (cdar changes) (cons (car changes) added) added))])))
 
-;; The program runs as a user would run it, in a home test-runner made,
-;; which holds the install's compiled plugins, so it compiles none of them.
 (define (start program home arguments environment)
   (let* ([p (spawn-process program arguments
               (process-options

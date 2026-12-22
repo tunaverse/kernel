@@ -392,8 +392,6 @@
       [(string=? (path-last folder) "tests") folder]
       [else (loop (path-parent folder))])))
 
-(define (%bin) (path-parent (normal-path (car (command-line)))))
-
 ;; A plugin's test modules are found where the plugin is, in a test run.
 ;; The kernel's tests use theirs as the user's lib/ modules, so those are
 ;; copied there.
@@ -453,18 +451,11 @@
            'append)
          (void)))]))
 
-;; The install's compiled plugins are copied in, as a home's compiled
-;; folder is its Tuna's own, so the Tuna under test compiles none of them.
 (define (%home-script home lib)
-  (let* ([bin (%bin)]
-         [cache (string-append home "/.cache/tuna")]
-         [q shell-quote])
+  (let ([q shell-quote])
     (string-append
       "set -e\n"
       (format "mkdir -p ~a ~a\n" (q (string-append home "/tmp")) (q (string-append home "/.config/tuna/lib")))
-      (format "if [ ! -d ~a ]; then mkdir -p ~a; cp -R ~a ~a; fi\n"
-        (q (string-append cache "/library")) (q cache)
-        (q (string-append bin "/plugins-cache")) (q (string-append cache "/library")))
       (if (and lib (file-directory? lib))
           (format "cp -R ~a ~a\n" (q (string-append lib "/.")) (q (string-append home "/.config/tuna/lib/")))
           ""))))

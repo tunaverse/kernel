@@ -39,22 +39,30 @@
         [home (string-append home "/.cache/tuna")]
         [else (fprintf (console-error-port) "tuna: HOME is not set\n") (chez-exit 1)])))
 
-  ;; A shipped plugin's objects go where the plugin manager keeps them, so
-  ;; none compiles twice. A folder given by --start= may hold start.sls
-  ;; alone, as the shipped plugins still give what it does not. It compiles
-  ;; to objects of its own: Chez loads an object newer than its source, so
-  ;; a shared folder would run whichever start module compiled last.
+  ;; A shipped plugin's objects are the program's own, made by its build,
+  ;; and the plugin manager keeps them there, so none compiles twice. Kept
+  ;; in the user's cache, they would be loaded by every program of the
+  ;; user's, and by a Tuna started while another was still writing them,
+  ;; which fails. A folder given by --start= may hold start.sls alone, as
+  ;; the shipped plugins still give what it does not, or a module that
+  ;; shipped ones import, which compiles those again. So each program keeps
+  ;; the objects of its starts with each folder apart, the shipped plugins'
+  ;; included: Chez loads an object newer than its source, so a shared
+  ;; object would run whichever source compiled last.
   (define (start-roots program arguments)
     (let* ([flag "--start="]
-           [given? (and (pair? arguments) (string-prefix? flag (car arguments)))]
+           [folder (and (pair? arguments) (string-prefix? flag (car arguments))
+                        (absolute (substring (car arguments) (string-length flag) (string-length (car arguments)))))]
            [cache (cache-root)]
-           [plugins (string-append (path-parent program) "/plugins")]
-           [shipped (map (lambda (id) (cons (string-append plugins "/" id "/src") (string-append cache "/library/" id)))
+           [install (path-parent program)]
+           [apart (and folder (string-append cache "/start/" tuna-version install folder))]
+           [plugins (string-append install "/plugins")]
+           [objects (if folder (string-append apart "/shipped") (string-append install "/plugins-cache"))]
+           [shipped (map (lambda (id) (cons (string-append plugins "/" id "/src") (string-append objects "/" id)))
                          (filter (lambda (id) (file-directory? (string-append plugins "/" id "/src")))
                                  (sort string<? (guard (c [(i/o-error? c) '()]) (directory-list plugins)))))])
-      (if given?
-          (let ([folder (absolute (substring (car arguments) (string-length flag) (string-length (car arguments))))])
-            (values (cons (cons folder (string-append cache "/start" folder)) shipped) (cdr arguments)))
+      (if folder
+          (values (cons (cons folder (string-append apart "/folder")) shipped) (cdr arguments))
           (values shipped arguments))))
 
   (define (load-start-plugin start-roots own-directories)

@@ -34,20 +34,13 @@
             (check-equal? before (files-under home))))
         '(("--help") ("-h") ("notes.org" "--help") ("--config=other.ss" "-h"))))))
 
-(test "in an empty home, --help writes nothing but the compiled modules of start and the plugin manager"
+(test "in an empty home, --help writes nothing"
   (let ([home (home-path "empty")])
     (mkdir home)
     (let-values ([(status output errors) (start-test:run home '("--help"))])
       (check-equal? 0 status)
       (check (usage? output))
-      (check-equal? '()
-        (remp (lambda (path)
-                (or (member path (map (lambda (p) (string-append home p))
-                                      '("/.cache" "/.cache/tuna" "/.cache/tuna/library"
-                                        "/.cache/tuna/library/start" "/.cache/tuna/library/plugins")))
-                    (string-prefix? (string-append home "/.cache/tuna/library/start/") path)
-                    (string-prefix? (string-append home "/.cache/tuna/library/plugins/") path)))
-              (files-under home))))))
+      (check-equal? '() (files-under home)))))
 
 (test "--help after --test is a path for the runner, not a request for the usage"
   (let ([home (home-path "help-after-test")])
