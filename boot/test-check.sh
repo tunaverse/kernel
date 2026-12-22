@@ -208,5 +208,20 @@ run env HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh 3
 expect_status 2
 expect "Usage: install.sh [--build]"
 
+# The program is put beside no checkout, so a file taken from one would
+# not be found.
+case="plain Chez expands the kernel's source beside the program"
+mkdir "$dir/shipped"
+cp -R build/bin/source build/bin/plugins "$dir/shipped/"
+cat > "$dir/shipped/expand.ss" <<'EOF'
+(library-directories '(("source" . "objects") ("plugins/plugins/src" . "objects")))
+(eval '(import (lang loader)))
+(eval '(install-loader!))
+(expand '(import (tuna) (tuna version) (plugins)))
+(unless (member '(plugins) (library-list)) (exit 1))
+EOF
+run sh -c 'cd "$1" && exec "$2" -q --script expand.ss' sh "$dir/shipped" "$scheme"
+expect_status 0
+
 [ "$failures" = 0 ] || exit 1
 echo "test-check: ok"

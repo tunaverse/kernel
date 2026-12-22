@@ -70,6 +70,7 @@ jobs:
       - name: Check
         run: |
           build/bin/tuna --version
+          test -f build/bin/source/tuna/version.txt
           if [ "$RUNNER_OS" = macOS ]; then
             vtool -show-build build/bin/tuna
             vtool -show-build build/bin/tuna | grep -q "minos $MACOSX_DEPLOYMENT_TARGET"

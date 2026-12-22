@@ -13,7 +13,8 @@
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
-                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin)
+                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin
+                  list-folders!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -121,6 +122,18 @@
   (define (shipped-folder id)
     (let ([root (find (lambda (root) (eq? (kernel-root-id root) id)) kernel-directories)])
       (and root (path-parent (car root)))))
+
+  ;;; Listing folders
+
+  ;; A listing chooses folders as a start does, from what is installed
+  ;; alone. The process exits after it, since what it chose is not what this Tuna runs.
+  (define listing? #f)
+
+  (define (check-installing! who what)
+    (when listing? (errorf who "~a is not installed; tuna --install installs it" what)))
+
+  (define (report-left-out! c)
+    (when listing? (report-warning-once 'plugins "left out: ~a" (failure-text c))))
 
   ;;; Lines
 
@@ -237,6 +250,7 @@
       (lambda ()
         (let* ([present? (repository-present? store-root url)]
                [known (and present? commit (repository-commit store-root url commit))])
+          (unless known (check-installing! who (format "~a~@[ at ~a~]" url commit)))
           (or known
               (let ([fetch? (and present? (not (hashtable-contains? fetched url)))])
                 (update-repository! who store-root url fetch? void)
@@ -252,6 +266,7 @@
     (call-off-main (lambda () (and (repository-present? store-root url) (repository-commit store-root url commit)))))
 
   (define (commit-after-fetch url commit)
+    (check-installing! 'use-plugin (format "commit ~a" commit))
     (call-off-main
       (lambda ()
         (unless (hashtable-contains? fetched url)
@@ -394,10 +409,14 @@
   ;; Tuna prunes the folder under it.
   (define held (make-hashtable string-hash string=?))
 
+  (define (usable? folder)
+    (or (hashtable-contains? held folder) (and listing? (entry-built? folder))))
+
   (define (install-origin! who o)
     (case (origin-kind o)
       [(git)
-       (unless (hashtable-contains? held (origin-folder o))
+       (unless (usable? (origin-folder o))
+        (check-installing! who (format "plugin ~a" (origin-name o)))
         (note-phase! (symbol->string (origin-name o)))
         (let ([fd (call-off-main
                    (lambda ()
@@ -465,6 +484,7 @@
         [(eq? known 'none) #f]
         [else
          (guard (c [(not (cancelled? c))
+                    (report-left-out! c)
                     (hashtable-set! origins name (cons 'failed c))
                     (note-reached! name why)
                     #f])
@@ -818,7 +838,8 @@
                           given
                           (repository-revision! 'library url given #f))]
               [folder (format "~a/libraries/~a/~a" store-root id commit)])
-         (unless (hashtable-contains? held folder)
+         (unless (usable? folder)
+          (check-installing! 'library (format "library ~a" id))
           (let ([fd (call-off-main
                      (lambda ()
                        (use-entry! 'library folder
@@ -897,6 +918,7 @@
          (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list commit))))
 
   (define (fail-library! id requests c)
+    (report-left-out! c)
     (for-each
       (lambda (requester)
         (cond
@@ -911,6 +933,7 @@
   ;; A plugin's systems are its own, so its tests' manifest names none.
   (define (requests-of requester folder)
     (guard (c [(not (cancelled? c))
+               (report-left-out! c)
                (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
                '()])
       (let ([file (string-append folder "/tuna.manifest")])
@@ -1100,7 +1123,7 @@
           (set! roots-stale? #f)
           (resolve-libraries!)
           (set-roots!)))
-      (write-missing-commits!)
+      (unless listing? (write-missing-commits!))
       (report-sources!)
       (report-skips! file-imports)))
 
@@ -1627,6 +1650,40 @@
           (errorf 'plugins:update "init.ss changed since the update was planned; run it again"))
         (update-plan-new-text p))))
 
+  ;;; tuna --library-directories
+
+  (define (folder-plugins folder)
+    (append
+      (map (lambda (name) (cons name (format "~a/plugins/~a" folder name)))
+           (sort symbol<? (source-names `(source folder (local ,folder)))))
+      (let ([main (find (lambda (file) (and (null? (cdar file)) (tuna-file? (cdr file))))
+                        (library-files (string-append folder "/src")))])
+        (if main (list (cons (caar main) folder)) '()))))
+
+  ;; The folder's plugins are the ones being edited, so a line for each
+  ;; wins over the configuration's, as one typed at the REPL does. No line
+  ;; replaces start or plugins, so their folders are changed in place.
+  (define (take-from-folder! name folder)
+    (if (memq name fixed-ids)
+        (begin
+          (hashtable-set! fixed-tests name (make-origin name 'local folder #f #f #f #f folder))
+          (set! kernel-directories
+            (map (lambda (root) (if (eq? (kernel-root-id root) name) (cons (string-append folder "/src") (cdr root)) root))
+                 kernel-directories)))
+        (set! repl-lines (cons `(use-plugin ,name (local ,folder)) repl-lines))))
+
+  (define (list-folders! folder)
+    (let ([plugins (folder-plugins folder)] [tests (string-append folder "/tests/lib")])
+      (unless (or (pair? plugins) (file-exists? (string-append folder "/" (path-last configuration-file*))))
+        (errorf 'plugins:library-folders "~a holds no plugin and no ~a" folder (path-last configuration-file*)))
+      (set! listing? #t)
+      (for-each (lambda (plugin) (take-from-folder! (car plugin) (cdr plugin))) plugins)
+      ;; Other plugins' tests may import those of start and plugins, which
+      ;; no plugin's own modules reach.
+      (read-configuration! (append (map (lambda (plugin) (list (car plugin))) plugins) '((start-test) (plugins-test))) '())
+      (append (list (string-append (path-parent program) "/source")) (map car (library-directories))
+        (if (file-directory? tests) (list tests) '()))))
+
   ;;; tuna --install
 
   ;; Each module the configuration reaches is compiled, and its
@@ -1751,6 +1808,11 @@
   (unless (and (list? names) (for-all (lambda (name) (and (list? name) (for-all symbol? name))) names))
     (assertion-violation 'plugins:reach! "not a list of module names" names))
   (read-configuration! names '()))
+
+(define (library-folders folder)
+  (unless (string? folder) (assertion-violation 'plugins:library-folders "not a string" folder))
+  (when %configuration (assertion-violation 'plugins:library-folders "this Tuna has read a configuration"))
+  (list-folders! (normal-path folder)))
 
 (define (install-all! files)
   (unless (and (list? files) (for-all string? files))

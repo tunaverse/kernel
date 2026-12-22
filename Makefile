@@ -53,7 +53,9 @@ repl: build
 
 # One file, so running Tuna needs no Chez installation. The plugins that
 # load before any configuration line is read go beside it as source;
-# every other plugin comes from a source the configuration names.
+# every other plugin comes from a source the configuration names. The
+# source of the kernel's libraries goes there too, for a tool that reads a
+# plugin's imports.
 SHIPPED := start plugins test-runner
 
 exe: build
@@ -63,9 +65,10 @@ exe: build
 	$(CC) -O2 -I$(CHEZ_DIR) -o build/bin/tuna boot/main.c build/boot/boot-files.o \
 	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a $(SYSTEM_LIBRARIES)
 	printf '%s\n' '$(CC)' > build/bin/c-compiler
-	rm -rf build/bin/plugins build/bin/plugins-cache
-	mkdir -p build/bin/plugins
+	rm -rf build/bin/plugins build/bin/plugins-cache build/bin/source
+	mkdir -p build/bin/plugins build/bin/source
 	cp -R $(addprefix plugins/,$(SHIPPED)) build/bin/plugins/
+	cp -R src/. $(addsuffix /.,$(wildcard lib/*/src)) build/bin/source/
 	sh boot/build-plugins.sh build/bin/tuna
 
 clean:

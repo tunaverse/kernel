@@ -55,6 +55,8 @@
                         without running it, and exit
   --update              move every plugin and source that is not pinned to its branch's newest commit, check the
                         result as --install does, write it into the configuration, and exit
+  --library-directories print the library folders of the plugins in the working folder, for a tool that reads their
+                        source, as a Scheme list, and exit; what is not installed is left out, and named
   --test PATH...        run test files, or the tests of plugin folders, each in a Tuna of its own, and exit
   --affected=BASE       with --test, skip each plugin's test file that reaches no plugin changed since the merge
                         base of BASE and HEAD
@@ -107,7 +109,8 @@ modules and the libraries its tests name, as a test run does, to a Tuna a test s
            [store (let ([given (getenv "TUNA_STORE")]) (and given (> (string-length given) 0) (normal-path given)))]
            [compiled (let ([given (getenv "TUNA_COMPILED")]) (and given (> (string-length given) 0) (normal-path given)))]
            [install-files (map normal-path (%after "--install" arguments))]
-           [test? (or (and (member "--test" arguments) #t) (and (%flag-value "--test-file=" arguments) #t)
+           [list-folders? (and (member "--library-directories" arguments) #t)]
+           [test? (or list-folders? (and (member "--test" arguments) #t) (and (%flag-value "--test-file=" arguments) #t)
                       (pair? install-files) (let ([given (getenv "TUNA_TESTS")]) (and given (> (string-length given) 0))))])
       (command-line-arguments
         (remp (lambda (a) (or (string-prefix? "--config=" a) (string-prefix? "--test-file=" a) (string=? a "--install")))
@@ -116,6 +119,11 @@ modules and the libraries its tests name, as a test run does, to a Tuna a test s
         (%forget-inherited-address!))
       (plugins:start! program home init (string-append data "/tuna") (string-append cache "/tuna") store compiled test?)
       (cond
+        [list-folders?
+         (%spawn-exiting
+           (lambda ()
+             (printf "(library-directories~{\n  ~s~})\n" (plugins:library-folders (current-directory)))
+             (exit 0)))]
         [(member "--remote" arguments)
          => (lambda (tail) (%spawn-exiting (lambda () (exit (%remote (cdr tail))))))]
         [(member "--install" arguments)

@@ -48,4 +48,6 @@ jobs:
       - uses: jaybonthius/setup-chez-scheme@v1
       - name: Install from source
         run: sh install.sh --build
-      - run: ~/.local/bin/tuna --version
+      - run: |
+          ~/.local/bin/tuna --version
+          test -f ~/.local/share/tuna/program/source/tuna/version.txt
