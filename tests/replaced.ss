@@ -88,14 +88,16 @@
     (check (mutex-free? m))))
 
 (test "in and out run masked, and the body with the caller's mask"
-  (let* ([log '()]
+  (let* ([log '()] [in-begun? #f]
          [t (spawn-task
               (lambda (restore)
                 (dynamic-wind
-                  (lambda () (burn 3000000) (set! log (cons 'in-done log)))
+                  (lambda () (set! in-begun? #t) (burn 3000000) (set! log (cons 'in-done log)))
                   (lambda () (set! log (cons 'body log)) (let loop () (loop)))
                   void)))])
-    (fork-task (lambda (restore) (sleep-ms 1) (cancel-task t)))
+    (fork-task (lambda (restore)
+                 (let wait () (unless in-begun? (sleep-ms 1) (wait)))
+                 (cancel-task t)))
     (check-equal? 'cancelled (car (ended t)))
     (check-equal? '(body in-done) log)))
 
