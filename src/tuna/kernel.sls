@@ -1114,14 +1114,17 @@
 
   (define (restart) (exit restart-marker))
 
+  ;; A caller that sees status 0 takes the output for whole.
   (define (finish-exit! arguments)
-    (fresh-line (current-output-port))
-    (flush-output-port (current-output-port))
-    (if (and (pair? arguments) (eq? (car arguments) restart-marker))
-        (begin
-          ((foreign-procedure "tuna_request_restart" () void))
-          (chez:exit 0))
-        (apply chez:exit arguments)))
+    (flush-output! #f)
+    (cond
+      [(and (pair? arguments) (eq? (car arguments) restart-marker))
+       ((foreign-procedure "tuna_request_restart" () void))
+       (chez:exit 0)]
+      [(and (standard-output-lost?)
+            (or (null? arguments) (eqv? (car arguments) 0) (eq? (car arguments) (void))))
+       (chez:exit 1)]
+      [else (apply chez:exit arguments)]))
 
   (define running-cleanup #f)
 

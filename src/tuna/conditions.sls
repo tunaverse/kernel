@@ -1,6 +1,6 @@
 (library (tuna conditions)
   (export
-    condition-text write-condition warning-only? call-with-only-handler
+    condition-text write-condition flush-output! standard-output-lost? warning-only? call-with-only-handler
     &cancelled make-cancelled cancelled? cancelled-reason)
   (import (chezscheme))
 
@@ -95,13 +95,44 @@
       (parameterize ([print-graph #t])
         (raw-condition-text c))))
 
+  ;; A port whose reader has gone, or whose disk is full, keeps the text it
+  ;; could not write, so every later flush would fail on it again, that of
+  ;; the failure's own report and of the exit included.
+  (define (call-dropping-unwritten port write)
+    (guard (c [(i/o-error? c) (clear-output-port port) c])
+      (write)
+      #f))
+
+  (define output-lost? #f)
+
+  (define (standard-output-lost?) output-lost?)
+
+  ;; reported is what is about to be reported, or #f. Standard output's
+  ;; failure is told once, since after a failed write each later fresh-line
+  ;; can write again.
+  (define (flush-output! reported)
+    (let* ([out (current-output-port)] [standard? (eq? out (console-output-port))]
+           [failure (call-dropping-unwritten out (lambda () (fresh-line out) (flush-output-port out)))])
+      (when failure
+        (unless (or (and standard? output-lost?) (same-port-failure? failure reported))
+          (write-error-line failure #f))
+        (when standard? (set! output-lost? #t)))))
+
+  (define (same-port-failure? failure c)
+    (and (i/o-port-error? failure) (i/o-port-error? c)
+         (eq? (i/o-error-port failure) (i/o-error-port c))))
+
+  (define (write-error-line c module)
+    (let ([err (console-error-port)])
+      (call-dropping-unwritten err
+        (lambda ()
+          (if module
+              (fprintf err "! ~s ~a\n" module (condition-text c))
+              (fprintf err "! ~a\n" (condition-text c)))
+          (flush-output-port err)))))
+
   ;; Standard output is flushed first, so that text written before the raise
   ;; comes before the report when both streams go to one file.
   (define (write-condition c module)
-    (let ([out (current-output-port)] [err (console-error-port)])
-      (fresh-line out)
-      (flush-output-port out)
-      (if module
-          (fprintf err "! ~s ~a\n" module (condition-text c))
-          (fprintf err "! ~a\n" (condition-text c)))
-      (flush-output-port err))))
+    (flush-output! c)
+    (write-error-line c module)))
