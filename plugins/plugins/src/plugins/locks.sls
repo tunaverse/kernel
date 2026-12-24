@@ -1,5 +1,5 @@
 (library (plugins locks)
-  (export lock-file! try-lock-file! unlock-file!)
+  (export lock-file! try-lock-file! try-lock-folder! unlock-file!)
   (import (chezscheme) (plugins system))
 
   ;; The descriptor is close-on-exec from the open on: git and builds run
@@ -29,14 +29,16 @@
       [(exclusive) lock-ex]
       [else (assertion-violation 'lock-file! "not shared or exclusive" mode)]))
 
-  (define (open-lock-file who path)
-    (let-values ([(fd errno) (c-open path (fxior o-rdwr o-creat o-cloexec) #o644)])
+  (define file-flags (fxior o-rdwr o-creat o-cloexec))
+
+  (define (open-lock-file who path flags)
+    (let-values ([(fd errno) (c-open path flags #o644)])
       (when (fx< fd 0)
         (errorf who "cannot open the lock file ~a (errno ~a)" path errno))
       fd))
 
   (define (lock-file! path mode)
-    (let ([fd (open-lock-file 'lock-file! path)] [op (operation mode)])
+    (let ([fd (open-lock-file 'lock-file! path file-flags)] [op (operation mode)])
       (let retry ()
         (let-values ([(result errno) (c-flock fd op)])
           (unless (fx= result 0)
@@ -45,8 +47,13 @@
                 (begin (c-close fd) (errorf 'lock-file! "cannot lock ~a (errno ~a)" path errno))))))
       fd))
 
-  (define (try-lock-file! path mode)
-    (let ([fd (open-lock-file 'try-lock-file! path)] [op (fxior (operation mode) lock-nb)])
+  (define (try-lock-file! path mode) (try-lock! path file-flags mode))
+
+  ;; The folder is locked itself, which writes nothing.
+  (define (try-lock-folder! path mode) (try-lock! path o-cloexec mode))
+
+  (define (try-lock! path flags mode)
+    (let ([fd (open-lock-file 'try-lock-file! path flags)] [op (fxior (operation mode) lock-nb)])
       (let retry ()
         (let-values ([(result errno) (c-flock fd op)])
           (cond

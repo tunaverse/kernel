@@ -68,12 +68,10 @@
 (define (succeeds-in-scratch-folder? commands)
   (succeeds? (string-append "d=$(mktemp -d) && cd \"$d\" && (" commands "); s=$?; cd / && rm -rf \"$d\"; exit $s")))
 
-(define (machine-ends-with? suffix)
-  (let* ([machine (symbol->string (machine-type))] [n (string-length machine)] [m (string-length suffix)])
-    (and (> n m) (string=? (substring machine (- n m) n) suffix))))
+(define system-name (first-line "uname -s"))
 
-(define (linux?) (machine-ends-with? "le"))
-(define (macos?) (machine-ends-with? "osx"))
+(define (linux?) (string=? system-name "Linux"))
+(define (macos?) (string=? system-name "Darwin"))
 
 (let ([found (call-with-values scheme-version-number list)])
   (unless (and (at-least? found chez-floor) (threaded?))
@@ -161,15 +159,13 @@
   (unless (succeeds-in-scratch-folder? (string-append "printf x > f && printf '.incbin \"f\"\\n' > t.S && " cc " -c -I . -o t.o t.S"))
     (fail! "an assembler" #f (string-append (cc-text) ", which cannot assemble .incbin")
       (if (macos?) (macos-cc-how) "Install GNU binutils or clang.")))
-  (if (macos?)
-      (unless (succeeds-in-scratch-folder?
-                (string-append "printf 'int main(void) { return 0; }\\n' > t.c && " cc " -o t t.c -lncurses -liconv"))
-        (fail! "ncurses and iconv" #f (string-append "none: " (cc-text) " cannot link -lncurses -liconv")
-          (macos-cc-how)))
-      (unless (succeeds-in-scratch-folder?
-                (string-append "printf 'int main(void) { return 0; }\\n' > t.c && " cc " -o t t.c -ltinfo"))
-        (fail! "libtinfo development files" #f (string-append "none: " (cc-text) " cannot link -ltinfo")
-          "Install ncurses's development package, such as libncurses-dev or ncurses-devel."))))
+  (let ([libraries (or (getenv "SYSTEM_LIBRARIES") "")])
+    (unless (succeeds-in-scratch-folder?
+              (string-append "printf 'int main(void) { return 0; }\\n' > t.c && " cc " -o t t.c " libraries))
+      (fail! "the libraries Chez Scheme uses" #f (string-append "none: " (cc-text) " cannot link " libraries)
+        (if (macos?)
+            (macos-cc-how)
+            "Install ncurses's development package, such as libncurses-dev or ncurses-devel, or set SYSTEM_LIBRARIES to those your Chez Scheme was configured with.")))))
 
 (unless (present? "tar")
   (fail! "tar" #f "none" "Install tar."))

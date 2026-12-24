@@ -33,6 +33,11 @@
   (check-equal? "/x/~/a" (expand-home "/x/~/a" "/h"))
   (check-equal? "~" (expand-home "~" "/h")))
 
+(test "a path under the home folder is written with ~, and no other"
+  (check-equal? '("~/a/b" "/hh/a" "~" "https://example.org/a")
+    (map (lambda (path) (abbreviate-home path '("/h"))) '("/h/a/b" "/hh/a" "/h" "https://example.org/a")))
+  (check-equal? "/a" (abbreviate-home "/a" (home-folders "/"))))
+
 (test "string-prefix? is whether a string starts with another"
   (check (string-prefix? "" "abc"))
   (check (string-prefix? "ab" "abc"))

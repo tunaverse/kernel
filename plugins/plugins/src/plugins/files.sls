@@ -1,6 +1,6 @@
 (library (plugins files)
   (export make-folders! runtime-folder
-          read-text-file string-prefix? expand-home normal-path import-spec-library)
+          read-text-file string-prefix? expand-home home-folders abbreviate-home normal-path import-spec-library)
   (import (chezscheme))
 
   ;; Another thread, or another Tuna, may make the same folder at the same
@@ -43,6 +43,28 @@
     (if (string-prefix? "~/" path)
         (string-append home (substring path 1 (string-length path)))
         path))
+
+  (define c-realpath (foreign-procedure "realpath" (string u8*) uptr))
+
+  (define (true-path path)
+    (let ([buffer (make-bytevector 4096 0)])
+      (and (not (eqv? (c-realpath path buffer) 0))
+           (let end ([n 0])
+             (if (fx= (bytevector-u8-ref buffer n) 0)
+                 (utf8->string (bytevector-truncate! buffer n))
+                 (end (fx+ n 1)))))))
+
+  ;; The home folder resolved through symbolic links, which ~ stands for,
+  ;; then as HOME gives it. A home of / is left alone, since every path
+  ;; would start with ~.
+  (define (home-folders home)
+    (remp (lambda (folder) (member folder '(#f "/"))) (list (true-path home) home)))
+
+  (define (abbreviate-home path homes)
+    (let ([home (find (lambda (home) (or (string=? path home) (string-prefix? (string-append home "/") path))) homes)])
+      (if home
+          (string-append "~" (substring path (string-length home) (string-length path)))
+          path)))
 
   (define (split-path path)
     (let loop ([chars (string->list path)] [part '()] [parts '()])

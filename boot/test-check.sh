@@ -136,16 +136,18 @@ done
 exec '"$(command -v "${CC:-cc}")"' "$@"'
 run env -u CC PATH="$dir/cc" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
-if [ "$system" = Darwin ]; then
-  expect "ncurses and iconv needed, found none: $dir/cc/cc ("
-  expect ") cannot link -lncurses -liconv."
-else
-  expect "libtinfo development files needed, found none: $dir/cc/cc ("
-  expect ") cannot link -ltinfo."
-fi
+expect "the libraries Chez Scheme uses needed, found none: $dir/cc/cc ("
+expect ") cannot link $SYSTEM_LIBRARIES."
 expect "an assembler needed, found $dir/cc/cc ("
 expect "), which cannot assemble .incbin."
 [ "$(grep -c "needed" "$dir/out")" = 2 ] || fail "not two failures: $(cat "$dir/out")"
+
+case="a Chez that links other libraries"
+run env SYSTEM_LIBRARIES="-lm" "$scheme" -q --script check.ss $chez_dir
+expect_status 0
+run env SYSTEM_LIBRARIES="-lno-such-library" "$scheme" -q --script check.ss $chez_dir
+expect_status 1
+expect "cannot link -lno-such-library."
 
 # As Nix's GCC on macOS, which does not search the macOS SDK.
 case="a cc first on PATH that is not Apple's and links nothing"
@@ -154,10 +156,9 @@ fake "$dir/other/cc" 'if [ "$1" = --version ]; then echo "gcc (GCC) 15.1.0"; exi
 echo "ld: library not found" >&2; exit 1'
 run env -u CC PATH="$dir/other:$PATH" "$scheme" -q --script check.ss $chez_dir
 expect_status 1
+expect "the libraries Chez Scheme uses needed, found none: $dir/other/cc (gcc (GCC) 15.1.0) cannot link $SYSTEM_LIBRARIES."
 if [ "$system" = Darwin ]; then
-  expect "ncurses and iconv needed, found none: $dir/other/cc (gcc (GCC) 15.1.0) cannot link -lncurses -liconv. It is not Apple's compiler, which searches the macOS SDK; set CC to /usr/bin/cc."
-else
-  expect "libtinfo development files needed, found none: $dir/other/cc (gcc (GCC) 15.1.0) cannot link -ltinfo."
+  expect "It is not Apple's compiler, which searches the macOS SDK; set CC to /usr/bin/cc."
 fi
 
 # The inner make is no part of an outer one, whose command-line CC would
@@ -173,7 +174,7 @@ for given in unset "" "$dir/other/cc"; do
     used=${given:-$default_cc}
   fi
   expect_status 0
-  expect "CC='$used' $scheme -q --script check.ss"
+  expect "CC='$used' SYSTEM_LIBRARIES='$SYSTEM_LIBRARIES' $scheme -q --script check.ss"
   grep -qxF "$used -c -I build/boot -o build/boot/boot-files.o boot/embed.S" "$dir/out" || fail "no line assembles with $used: $(cat "$dir/out")"
   expect "printf '%s\\n' '$used' > build/bin/c-compiler"
 done

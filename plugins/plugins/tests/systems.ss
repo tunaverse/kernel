@@ -1,10 +1,14 @@
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins library-lines))
+(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins library-lines) (plugins process))
 
 (define tree (path-parent (test-runner:plugins-folder)))
 
 ;; A system that is not this one, so the same plugins are skipped here
 ;; whichever system runs the test.
 (define other (if (eq? plugins:system 'linux) 'macos 'linux))
+
+(test "the system is the one the program runs on"
+  (let-values ([(status output) (run-program "uname" '("-s"))])
+    (check-equal? (cdr (assoc (plugins-test:string-trim output) '(("Linux" . linux) ("Darwin" . macos)))) plugins:system)))
 
 (define failing
   (plugins-test:commit! "chez-failing"
@@ -106,9 +110,9 @@
 
 (test "a tuna.manifest's system line names known systems, at least one, once"
   (let ([refused (lambda (text) (plugins-test:raised-message (lambda () (read-manifest "m" text))))])
-    (check-equal? "m holds (system linx); a plugin's one system line names one or more of linux, macos" (refused "(system linx)\n"))
-    (check-equal? "m holds (system); a plugin's one system line names one or more of linux, macos" (refused "(system)\n"))
-    (check-equal? "m holds (system macos); a plugin's one system line names one or more of linux, macos"
+    (check-equal? "m holds (system linx); a plugin's one system line names one or more of linux, macos, ios" (refused "(system linx)\n"))
+    (check-equal? "m holds (system); a plugin's one system line names one or more of linux, macos, ios" (refused "(system)\n"))
+    (check-equal? "m holds (system macos); a plugin's one system line names one or more of linux, macos, ios"
       (refused "(system linux)\n(system macos)\n")))
   (let-values ([(lines systems) (read-manifest "m" "(system linux macos)\n")])
     (check-equal? '() lines)

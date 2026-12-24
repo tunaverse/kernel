@@ -1,4 +1,4 @@
-(import (tuna) (test) (start-test) (plugins process) (plugins files))
+(import (tuna) (test) (test-runner) (start-test) (plugins process) (plugins files))
 
 (define (home-path name) (string-append (getenv "HOME") "/" name))
 
@@ -77,7 +77,7 @@
 (test "an object that a killed Tuna left half written in the cache is not loaded"
   (let* ([home (empty-home "half-written")] [folder (string-append home "/.cache/tuna/library/plugins/plugins")])
     (make-folders! folder)
-    (let ([whole (call-with-port (open-file-input-port (string-append installed "/plugins-cache/plugins/plugins/files.so"))
+    (let ([whole (call-with-port (open-file-input-port (string-append installed "/plugins-cache/test-runner/test-runner.so"))
                    get-bytevector-all)])
       (call-with-port (open-file-output-port (string-append folder "/files.so"))
         (lambda (p) (put-bytevector p whole 0 (div (bytevector-length whole) 2)))))
@@ -92,18 +92,43 @@
       (check-equal? before (objects bin))
       (check-equal? '() (files-under home)))))
 
-(test "two programs started in turn in one home each run their own plugins, and recompile nothing at a switch"
-  (let* ([home (empty-home "in-turn")] [other (copy-program! "other")]
-         [source (string-append other "/plugins/plugins/src/plugins/system.sls")])
-    (define (prints-other? output) (string-prefix? "other\n" output))
-    (write-file! source (printing "other\n" (read-text-file source)))
-    (check (not (prints-other? (help-output installed home))))
-    (check (prints-other? (help-output other home)))
-    (let ([before (append (objects installed) (objects other))])
-      (check (not (prints-other? (help-output installed home))))
-      (check (prints-other? (help-output other home)))
-      (check-equal? before (append (objects installed) (objects other)))
-      (check-equal? '() (files-under home)))))
+(test "a program whose files got their times in another order, and that cannot be written to, starts and compiles nothing"
+  (let ([home (empty-home "times")] [bin (copy-program! "untimed")])
+    (shell "find" (string-append bin "/plugins") "-type" "f" "-exec" "touch" "{}" "+")
+    (shell "chmod" "-R" "a-w" bin)
+    (let ([before (objects bin)])
+      (help-output bin home)
+      (check-equal? before (objects bin))
+      (check-equal? '() (files-under home)))
+    (shell "chmod" "-R" "u+w" bin)))
+
+(test "start and the plugin manager are in the program: whatever its folder holds of them, it starts, and compiles and writes nothing"
+  (let ([home (empty-home "whatever")] [bin (copy-program! "changed")])
+    (define (starts-unchanged!)
+      (shell "chmod" "-R" "a-w" bin)
+      (let ([before (files-with-times bin)])
+        (help-output bin home)
+        (check-equal? before (files-with-times bin))
+        (check-equal? '() (files-under home)))
+      (shell "chmod" "-R" "u+w" bin))
+    (for-each
+      (lambda (file)
+        (make-folders! (path-parent (string-append bin file)))
+        (write-file! (string-append bin file) "another program's"))
+      '("/plugins/start/src/start.sls" "/plugins/plugins/src/plugins.sls" "/plugins-cache/start/start.so" "/plugins-cache/plugins/plugins.so"))
+    (starts-unchanged!)
+    (shell "rm" "-r" (string-append bin "/plugins-cache"))
+    (starts-unchanged!)))
+
+(test "with no start beside the program, as in the middle of an update, it says so, ends with status 1 and makes no folder"
+  (let ([home (empty-home "gone")] [bin (copy-program! "without")])
+    (shell "rm" "-r" (string-append bin "/plugins") (string-append bin "/plugins-cache"))
+    (let-values ([(status output errors) (start-test:run (string-append bin "/tuna") home '("--help") '())])
+      (check-equal? 1 status)
+      (check-equal? "" output)
+      (check-equal? "! load-module!: not a module with irritant (start)\n" errors))
+    (check-equal? '() (filter (lambda (name) (member name '("plugins" "plugins-cache"))) (directory-list bin)))
+    (check-equal? '() (files-under home))))
 
 (test "--start=FOLDER with a module that shipped plugins import leaves the program's objects alone, and two programs given it each run their own plugins and recompile nothing at a switch"
   (let* ([home (empty-home "given")] [folder (home-path "folder")] [flags (list (string-append "--start=" folder))]
@@ -122,7 +147,6 @@
     (write-file! (string-append folder "/plugins/files.sls")
       (printing "given\n" (read-text-file (string-append installed "/plugins/plugins/src/plugins/files.sls"))))
     (write-file! second-source (printing "second\n" (read-text-file second-source)))
-    (help-output second home)
     (for-each (lambda (bin) (shell "chmod" "-R" "a-w" bin)) programs)
     (let ([before (program-objects)])
       (start-each!)

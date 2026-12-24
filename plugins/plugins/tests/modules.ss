@@ -308,3 +308,38 @@
   (plugins-test:write-lib-module! '(rescope) '((define (%scope) 1)))
   (check-equal? "multiple definitions for %scope in body"
     (guard (c [(syntax-violation? c) (condition-message c)]) (plugins-test:at-repl '(import (rescope))))))
+
+(define (local-line id) `(use-plugin ,(string->symbol id) (local ,(string-append plugins-folder "/" id))))
+
+(define (files-missed thunk)
+  (let ([said (open-output-string)])
+    (parameterize ([import-notify #t] [console-output-port said]) (thunk))
+    (let loop ([lines (open-input-string (get-output-string said))] [missed '()])
+      (let ([line (get-line lines)])
+        (cond
+          [(eof-object? line) (reverse missed)]
+          [(plugins-test:contains? line "did not find source file") (loop lines (cons line missed))]
+          [else (loop lines missed)])))))
+
+(test "a module is looked for only in the folders that hold its name, however many others there are"
+  (for-each
+    (lambda (id)
+      (write-plugin-module! id (list (string->symbol id)) '((define (name) 'x)))
+      (plugins-test:at-repl (local-line id)))
+    '("near" "farther" "farthest"))
+  (check-equal? '()
+    (filter (lambda (line) (not (plugins-test:contains? line "/farthest/src/")))
+      (files-missed (lambda () (plugins-test:at-repl '(import (farthest))))))))
+
+(test "a module of the program replaced in lib/, then removed from it, is the program's again, though the replacement's object stays"
+  (let* ([home (plugins-test:scenario "replaced")]
+         [replacement (plugins-test:scenario-file home ".config" "tuna" "lib" "test-runner.sls")]
+         [source-of (lambda ()
+                      (let-values ([(status result errors)
+                                    (plugins-test:start-scenario home '((import (tuna) (test-runner))) '((plugins:module-source '(test-runner))))])
+                        (check-equal? 0 status)
+                        result))])
+    (plugins-test:write-file! replacement "#!tuna\n(define (x) 1)\n")
+    (check-equal? '(user) (source-of))
+    (delete-file replacement)
+    (check-equal? '(tuna) (source-of))))

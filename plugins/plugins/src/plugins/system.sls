@@ -2,14 +2,12 @@
   (export known-systems host-system system-value)
   (import (chezscheme))
 
-  (define known-systems '(linux macos))
+  (define known-systems '(linux macos ios))
 
-  ;; The manager knows the numbers of its locks only for these machine
-  ;; types.
-  (define host-system
-    (case (machine-type)
-      [(ta6le tarm64le) 'linux]
-      [(ta6osx tarm64osx) 'macos]
-      [else (errorf 'plugins "Tuna does not run on machine type ~a" (machine-type))]))
+  ;; The program's C was compiled for one system, while its Scheme may be
+  ;; portable bytecode, whose machine type names none.
+  (define host-system (string->symbol ((foreign-procedure "tuna_system" () string))))
 
-  (define (system-value table) (cdr (assq host-system table))))
+  ;; iOS's C library has macOS's numbers.
+  (define (system-value table)
+    (cdr (assq (if (eq? host-system 'ios) 'macos host-system) table))))

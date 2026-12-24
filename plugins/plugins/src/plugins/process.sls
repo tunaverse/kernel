@@ -1,5 +1,5 @@
 (library (plugins process)
-  (export run-program run-program-apart run-program-showing-errors shell-quote)
+  (export set-output-folder! run-program run-program-apart run-program-showing-errors shell-quote)
   (import (chezscheme) (plugins files))
 
   ;; Chez's system keeps the exit status, which open-process-ports loses to
@@ -40,11 +40,14 @@
 
   ;; A folder of Tuna's own, so no other user can place a file or a link
   ;; under the name the shell writes to.
+  (define output-folder #f)
+
+  (define (set-output-folder! folder) (set! output-folder folder))
+
   (define (output-path)
-    (let ([folder (string-append (or (getenv "HOME") (assertion-violation 'run-program "HOME is not set"))
-                                 "/.cache/tuna")])
-      (make-folders! folder)
-      (format "~a/~a.out" folder (gensym->unique-string (gensym)))))
+    (unless output-folder (assertion-violation 'run-program "no folder is set for a program's output"))
+    (make-folders! output-folder)
+    (format "~a/~a.out" output-folder (gensym->unique-string (gensym))))
 
   (define (shell-quote s)
     (call-with-string-output-port

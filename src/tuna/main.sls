@@ -40,15 +40,15 @@
         [else (fprintf (console-error-port) "tuna: HOME is not set\n") (chez-exit 1)])))
 
   ;; A shipped plugin's objects are the program's own, made by its build,
-  ;; and the plugin manager keeps them there, so none compiles twice. Kept
-  ;; in the user's cache, they would be loaded by every program of the
-  ;; user's, and by a Tuna started while another was still writing them,
-  ;; which fails. A folder given by --start= may hold start.sls alone, as
-  ;; the shipped plugins still give what it does not, or a module that
-  ;; shipped ones import, which compiles those again. So each program keeps
-  ;; the objects of its starts with each folder apart, the shipped plugins'
-  ;; included: Chez loads an object newer than its source, so a shared
-  ;; object would run whichever source compiled last.
+  ;; which a start only reads. Kept in the user's cache, they would be
+  ;; loaded by every program of the user's, and by a Tuna started while
+  ;; another was still writing them, which fails. A folder given by --start=
+  ;; may hold start.sls alone, as the shipped plugins still give what it
+  ;; does not, or a module that shipped ones import, which compiles those
+  ;; again. So each program keeps the objects of its starts with each folder
+  ;; apart, the shipped plugins' included: until the plugin manager has
+  ;; loaded, Chez loads an object newer than its source, so a shared object
+  ;; would run whichever source compiled last.
   (define (start-roots program arguments)
     (let* ([flag "--start="]
            [folder (and (pair? arguments) (string-prefix? flag (car arguments))

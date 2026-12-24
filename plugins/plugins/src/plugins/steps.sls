@@ -1,6 +1,7 @@
 (library (plugins steps)
   (export
     call-showing-steps
+    showing-steps?
     stop-showing-steps!
     call-with-phase
     count-phase!
@@ -19,6 +20,8 @@
   (define phase-step (make-thread-parameter #f))
 
   (define showing #f)
+
+  (define (showing-steps?) (and showing #t))
 
   ;; A warning is not a failure, and passes on to be reported.
   (define (failure? c) (or (not (condition? c)) (serious-condition? c)))

@@ -188,7 +188,9 @@
     ("TUNA_STORE" . ,(if (eq? store 'shared) (getenv "TUNA_STORE") store)) ("TUNA_COMPILED" . #f) ("TUNA_TESTS" . #f)
     ,@extra))
 
-(define (scenario-command home arguments store extra)
+(define (scenario-command home arguments store extra) (program-command (car (command-line)) home arguments store extra))
+
+(define (program-command program home arguments store extra)
   (let ([environment (scenario-environment home store extra)])
     (string-append
       (format "cd ~a && exec </dev/null >~a 2>~a\n"
@@ -197,7 +199,7 @@
         (format "env~{ -u ~a~}~{ ~a~} ~a~{ ~a~}"
           (map car (filter (lambda (entry) (not (cdr entry))) environment))
           (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
-          (shell-quote (car (command-line))) (map shell-quote arguments))
+          (shell-quote program) (map shell-quote arguments))
         100 (string-append home "/tmp/timed-out")))))
 
 ;; The plugin manager is under test, so this module loads no plugin to
@@ -216,6 +218,36 @@
     [(homes store extra)
      (system (format "~{(~a) & ~}wait" (map (lambda (home) (scenario-command home '() store extra)) homes)))
      (map (lambda (home) (%text-of (string-append home "/tmp/errors"))) homes)]))
+
+;; A program of the test's own, in the folder bin; what one start leaves in
+;; its home is there for the next.
+(define (start-program bin home forms results extra)
+  (let ([result (scenario-file home "result")])
+    (when (file-exists? result) (delete-file result))
+    (write-scenario-init! home
+      `(,@forms (call-with-output-file ,result (lambda (p) (write (list ,@results) p)) 'replace) (exit)))
+    (let ([status (system (program-command (string-append bin "/tuna") home '() #f extra))])
+      (values status
+              (and (file-exists? result) (call-with-input-file result read))
+              (%text-of (string-append home "/tmp/errors"))))))
+
+(define (start-program-in-background bin home arguments)
+  (system (format "(~a) &" (program-command (string-append bin "/tuna") home arguments #f '()))))
+
+;; What a Tuna started in the home prints at a terminal. script is given
+;; its command in a different way on each system.
+(define (terminal-text home arguments)
+  (let* ([file (scenario-file home "tmp" "terminal")] [environment (scenario-environment home #f '())]
+         [command (format "env~{ -u ~a~}~{ ~a~} ~a~{ ~a~}"
+                    (map car (filter (lambda (entry) (not (cdr entry))) environment))
+                    (map (lambda (entry) (shell-quote (format "~a=~a" (car entry) (cdr entry)))) (filter cdr environment))
+                    (shell-quote (car (command-line))) (map shell-quote arguments))])
+    (system (format "cd ~a && ~a </dev/null >~a 2>&1" (shell-quote home)
+              (if (eq? plugins:system 'macos)
+                  (format "script -q /dev/null sh -c ~a" (shell-quote command))
+                  (format "script -qec ~a /dev/null" (shell-quote command)))
+              (shell-quote file)))
+    (%text-of file)))
 
 ;; Starts Tuna in the home without waiting for it.
 (define (start-scenario-in-background home store)

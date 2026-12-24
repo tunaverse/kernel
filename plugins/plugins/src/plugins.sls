@@ -1,8 +1,9 @@
 #!tuna
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
-        (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps)
-        (only (tuna version) tuna-version)
-        (only (lang language) call-with-library-lock))
+        (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps) (plugins objects)
+        (only (lang language) call-with-library-lock) (only (ansi) tty?))
+
+(define %kernel-module-file module-file)
 
 (module %manager (start-plugins! read-configuration! configuration-line read-repl-form! raise-line-failure
                   reach-names! reach-failure configuration-file module-file-of module-plugin-source
@@ -14,7 +15,7 @@
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
                   store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin
-                  list-folders!)
+                  list-folders! stop-telling-of-compiles!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -46,6 +47,7 @@
 
   (define program #f)
   (define home #f)
+  (define homes '())
   (define configuration-file* #f)
   (define lib-root #f)
   (define store-root #f)
@@ -64,50 +66,102 @@
       (let ([digits (string-downcase (number->string hash 16))])
         (string-append (make-string (fx- 16 (string-length digits)) #\0) digits))))
 
-  (define (version-part s)
-    (list->string (map (lambda (c) (if (memv c '(#\/ #\space)) #\- c)) (string->list s))))
+  ;; Every program compiles this module once, with the rest of what it
+  ;; carries, so the text made then names the program: two builds of one
+  ;; commit, and one path holding another program after an update, differ
+  ;; in it. What the user's modules compile to for one is of no use to
+  ;; another, and in one folder each start would compile them again for
+  ;; its own.
+  (define-syntax name-made-when-compiled
+    (lambda (x) (gensym->unique-string (gensym))))
+
+  (define program-name (name-made-when-compiled))
 
   (define (start-plugins! program* home* configuration data cache store compiled test?)
     (set! program program*)
     (set! home home*)
+    (set! homes (home-folders home))
     (set! configuration-file* configuration)
     (set! lib-root (string-append (path-parent configuration) "/lib"))
     ;; A folder of its own, since plugins keep their data beside it and
     ;; pruning deletes what it does not know.
     (set! store-root (or store (string-append data "/store")))
     (set! cache-root cache)
-    (set! compiled-root (or compiled (compiled-folder-of configuration)))
+    (set! compiled-root (if compiled (format "~a/~a" compiled program-name) (compiled-folder-of configuration)))
     (set! test-run? test?)
     (set! kernel-directories (library-directories))
-    (install-atomic-objects!))
-
-  ;; Chez creates an object under its final name before it compiles into
-  ;; it, and several Tunas may share a compiled folder, so one could load
-  ;; another's object half written.
-  (define (install-atomic-objects!)
-    (let ([compile (compile-library-handler)])
-      (compile-library-handler
-        (lambda (source object)
-          (let ([temporary (format "~a.~a.new" object (gensym->unique-string (gensym)))])
-            (make-folders! (path-parent object))
-            ;; Only a serious condition ends the compile; a warning goes on
-            ;; to whoever reports it, and the compile with it.
-            (guard (c [(serious-condition? c) (delete-file temporary #f) (raise c)])
-              (compile source temporary))
-            (rename-file temporary object))))))
+    (set-output-folder! cache)
+    (when (file-directory? compiled-root) (hold-compiled-folder!))
+    (manage-objects! (path-parent program) program-name (string-append compiled-root "/program") new-object-file!))
 
   (define (store-folder) store-root)
 
   (define (own-c-compiler) (program-c-compiler program))
 
   (define (compiled-folder-of configuration)
-    (format "~a/compiled/~a/~a" cache-root (version-part tuna-version) (path-key configuration)))
+    (format "~a/compiled/~a/~a" cache-root program-name (path-key configuration)))
 
-  (define (record-compiled-configuration!)
+  ;; Held shared while this Tuna runs, so no other prunes the folder under
+  ;; it: the lock, #f, or #t where the system has none to give. The lock is
+  ;; the folder's own, so a start writes no file for it.
+  (define held-compiled-folder #f)
+
+  (define (unlock-compiled-folder!)
+    (when (fixnum? held-compiled-folder) (unlock-file! held-compiled-folder))
+    (set! held-compiled-folder #f))
+
+  (define (hold-compiled-folder!)
+    (unlock-compiled-folder!)
+    (set! held-compiled-folder (guard (c [(error? c) #t]) (try-lock-folder! compiled-root 'shared))))
+
+  ;; A Tuna that prunes takes the lock before it deletes, so it may have
+  ;; deleted the folder between its making here and its locking.
+  (define (make-compiled-folder!)
+    (let retry ([tries 1000])
+      (unless (guard (c [(and (i/o-error? c) (> tries 0)) #f])
+                (make-folders! (string-append compiled-root "/new"))
+                (hold-compiled-folder!)
+                (and held-compiled-folder (file-directory? (string-append compiled-root "/new"))))
+        (when (> tries 0) (retry (- tries 1)))))
     (let ([file (string-append compiled-root "/configuration")])
-      (unless (file-exists? file)
-        (make-folders! compiled-root)
-        (write-file-atomically! file (format "~s\n" configuration-file*)))))
+      (unless (file-exists? file) (write-file-atomically! file (format "~s\n" configuration-file*)))))
+
+  (define keeping? #t)
+
+  ;; The compiled folder is made by the first compile, so a start that
+  ;; compiles nothing writes nothing.
+  (define (new-object-file!)
+    (define (file folder) (format "~a/~a.new" folder (gensym->unique-string (gensym))))
+    (tell-of-long-compile!)
+    (let ([kept (file (string-append compiled-root "/new"))])
+      (when keeping?
+        (guard (c [(i/o-error? c)
+                   (set! keeping? #f)
+                   (tell (format "compiled code cannot be kept in ~a, so each start compiles it again" compiled-root))])
+          (unless (and held-compiled-folder (file-directory? (path-parent kept))) (make-compiled-folder!))
+          (close-port (open-file-output-port kept))))
+      (values (if keeping? kept (file (or (getenv "TMPDIR") "/tmp"))) keeping?)))
+
+  (define compiling-since #f)
+  (define told-of-compile? #f)
+
+  ;; Only a start that is held up says why: a running Tuna compiles what
+  ;; its user imports, now and then.
+  (define (stop-telling-of-compiles!) (set! told-of-compile? #t))
+
+  ;; For a person who waits at a terminal, not for a program that reads
+  ;; what Tuna prints; an install shows its own steps.
+  (define (tell-of-long-compile!)
+    (unless compiling-since (set! compiling-since (current-time 'time-monotonic)))
+    (unless (or told-of-compile? (showing-steps?) (not (tty? 2)) (< (seconds-since compiling-since) 2))
+      (stop-telling-of-compiles!)
+      (tell "compiling modules that are new or changed, which is done once")))
+
+  ;; Said in the middle of an import, where a report's advice could not
+  ;; run.
+  (define (tell text)
+    (fprintf (console-error-port) "tuna: ~a\n" text)
+    (flush-output-port (console-error-port)))
 
   ;; start and plugins load before any line is read, and test-runner may
   ;; load before one too, so the program carries them; the kernel lists
@@ -454,7 +508,9 @@
   ;; it loaded from stays.
   (define (loaded-origin? o)
     (and (origin? o)
-         (exists (lambda (name) (and (eq? (car name) (origin-name o)) (under? (origin-folder o) (module-file-of name))))
+         ;; Not module-file-of: a module put in lib/ since the kernel listed
+         ;; the roots must be seen here.
+         (exists (lambda (name) (and (eq? (car name) (origin-name o)) (under? (origin-folder o) (source-on-disk name))))
                  (loaded-modules))))
 
   (define (forget-origin! name)
@@ -822,6 +878,10 @@
                                     full)])
                    (and found (list-ref commits (let loop ([i 0] [fs full]) (if (eq? (car fs) found) i (loop (fx+ i 1) (cdr fs)))))))))))))
 
+  (define (program-library-folder id commit)
+    (let ([folder (format "~a/libraries/~a/~a" (path-parent program) id commit)])
+      (and (file-directory? folder) folder)))
+
   (define (place-library! id line)
     (cond
       [(library-line-clause line 'local)
@@ -829,6 +889,11 @@
             (let ([folder (local-folder folder)])
               (check-library-folder! 'library id line folder)
               (make-library-location id folder line (format "~a/libraries/~a/local-~a" compiled-root id (path-key folder)))))]
+      ;; The program's copy was checked by its build, and nothing prunes it.
+      [(program-library-folder id (library-line-clause line 'commit))
+       => (lambda (folder)
+            (make-library-location id folder line
+              (format "~a/libraries-cache/~a/~a" (path-parent program) id (library-line-clause line 'commit))))]
       [else
        (let* ([url (git-address (library-line-clause line 'git))]
               [given (library-line-clause line 'commit)]
@@ -855,11 +920,11 @@
   (define (loaded-location? location)
     (and location
          (exists (lambda (name)
-                   (let ([source (library-source name)])
+                   (let ([source (source-on-disk name)])
                      (under? (location-folder location) source)))
                  (library-list))))
 
-  (define (library-source name)
+  (define (source-on-disk name)
     (let-values ([(source object found?)
                   (default-library-search-handler 'import name (library-directories) (library-extensions))])
       source))
@@ -1026,7 +1091,6 @@
                                                             (string-append (origin-compiled o) "-tests"))))
                                       (filter values (map (lambda (id) (hashtable-ref fixed-tests id #f)) fixed-ids))))
                                '())])
-        (record-compiled-configuration!)
         (library-directories
           (append fixed (list (cons lib-root (string-append compiled-root "/lib")))
                   plugin-roots test-roots shipped-tests library-roots others))
@@ -1044,10 +1108,13 @@
             (report-warning-once 'import "~a in lib/ replaces ~a" (car file) source))))
       (library-files lib-root)))
 
+  ;; The kernel's module-file lists each root once, so it costs no file
+  ;; lookup per root. It has no file for Tuna's names or Chez's, though one
+  ;; in a root must be found, so that its import is refused as a module's.
   (define (module-file-of name)
-    (let-values ([(source object found?)
-                  (default-library-search-handler 'import name (library-directories) (library-extensions))])
-      source))
+    (if (memq (car name) '(tuna lang csv7 r6rs))
+        (source-on-disk name)
+        (%kernel-module-file name)))
 
   ;;; Taking turns
 
@@ -1210,7 +1277,8 @@
       (and (origin? o) (origin-commit o))))
 
   ;; Saved data is filed by the address a plugin comes from, so a fork, or
-  ;; a working tree, starts with data of its own.
+  ;; a working tree, starts with data of its own. An address in the home
+  ;; folder starts with ~, so the data is found again when home has moved.
   (define (module-plugin-source name)
     (if (module-file lib-root name)
         'user
@@ -1219,7 +1287,7 @@
                           (if (origin? o) o (find-origin part))))]
                [o (or (known (car name)) (let ([base (and test-run? (test-base (car name)))]) (and base (known base))))])
           (cond
-            [(and (origin? o) (origin-address o))]
+            [(and (origin? o) (origin-address o)) => (lambda (address) (abbreviate-home address homes))]
             [(module-file-of name) 'tuna]
             [else 'user]))))
 
@@ -1379,26 +1447,21 @@
                                      (unlock-file! lock)))))]
                             [(file-directory? path) (walk path (append key (list entry)))])))
                       (directory-list folder)))))
-              (let ([programs (string-append cache-root "/compiled")])
-                (when (file-directory? programs)
-                  (for-each
-                    (lambda (program)
-                      (let ([configurations (string-append programs "/" program)])
-                        (cond
-                          [(not (file-directory? configurations)) (void)]
-                          [(not (string=? program (version-part tuna-version)))
-                           (delete-tree configurations)
-                           (set! removed (fx+ removed 1))]
-                          [else
-                          (for-each
-                            (lambda (key)
-                              (let ([file (format "~a/~a/configuration" configurations key)])
-                                (when (and (file-exists? file)
-                                           (not (file-exists? (guard (c [#t ""]) (call-with-input-file file read)))))
-                                  (delete-tree (format "~a/~a" configurations key))
-                                  (set! removed (fx+ removed 1)))))
-                            (directory-list configurations))])))
-                    (directory-list programs))))))
+              (unlock-compiled-folder!)
+              (for-each
+                (lambda (folder)
+                  (let ([lock (guard (c [(error? c) #f]) (try-lock-folder! folder 'exclusive))]
+                        [file (string-append folder "/configuration")] [program (path-parent folder)])
+                    (when lock
+                      (if (and (string=? (path-last program) program-name)
+                               (file-exists? (guard (c [(error? c) ""]) (call-with-input-file file read))))
+                          ;; What a Tuna that was killed left half made.
+                          (delete-tree (string-append folder "/new"))
+                          (begin (delete-tree folder) (set! removed (fx+ removed 1))))
+                      (unlock-file! lock))
+                    (delete-directory program #f)))
+                (entries (string-append cache-root "/compiled")))
+              (when (file-directory? compiled-root) (hold-compiled-folder!))))
           removed))))
 
   (define-record-type (update-plan make-update-plan* update-plan?)
@@ -1694,13 +1757,10 @@
         (parameterize ([generate-inspector-information #f])
           (eval `(let () (import (only ,name)) #f) (scheme-environment))))))
 
-  ;; A body's own imports, as a job worker's are, are compiled when the
-  ;; body first runs, in whichever Tuna gets there first. Tunas sharing a
-  ;; compiled folder, as a test run's do, could then compile one library
-  ;; at once, and Chez, which makes an object's folder after checking it
-  ;; is missing and reads a library's run-time code apart from its
-  ;; compile-time code, fails in one of them; so the install compiles
-  ;; these too. Quoted forms and syntax templates name no import.
+  ;; A body's own imports, as a job worker's are, would be compiled when the
+  ;; body first runs, in the middle of the user's work, and those of a
+  ;; plugin the program carries in each user's folder; so the install
+  ;; compiles these too. Quoted forms and syntax templates name no import.
   (define (local-imports file)
     (define (scan x acc)
       (cond
@@ -2117,6 +2177,7 @@
               (%read-annotated-forms file
                 (lambda (form) (call-reporting form (lambda () (eval-form form)) void))))))
         void)))
+  (stop-telling-of-compiles!)
   (configuration-loaded))
 
 (define (repl-owner) '(repl))
