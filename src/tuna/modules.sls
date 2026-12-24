@@ -1,6 +1,10 @@
 (library (tuna modules)
   (export
     tuna-module-body
+    tuna-file-body
+    made-plugin?
+    note-made-plugin!
+    library-of-name
     define-public
     this-module-name
     check-import
@@ -174,7 +178,7 @@
     (check-main-thread 'import)
     (let ([m (hashtable-ref modules name #f)])
       (when (and m (module-state-failed? m))
-        (errorf 'import "module ~s failed to load; fix it, then restart Tuna" name)))
+        (errorf 'import (string-append "module ~s failed to load; fix it, then " (remedy name)) name)))
     (run-modules! (filter (lambda (import) (and import (hashtable-contains? found-libraries import)))
                           (map import-spec-library specs)))
     (let ([m (module-of (rank-module! name))])
@@ -186,7 +190,7 @@
   ;; reference.
   (define (module-finished! running)
     (let ([name (running-body-name running)])
-      (set! load-order (cons name load-order))
+      (unless (member name load-order) (set! load-order (cons name load-order)))
       (set! top-level-behind (cons name top-level-behind))
       (call-reporting (lambda () (module-loaded name)))
       (finish-body! running)))
@@ -230,10 +234,36 @@
     (unless (module-name? name) (assertion-violation 'load-module! "not a module name" name))
     (check-main-thread 'load-module!)
     (unless (module-loaded? name)
-      (let-values ([(source object found?) (search-library 'load-module! name)])
-        (unless source (assertion-violation 'load-module! "not a module" name)))
+      (unless (made-plugin? name)
+        (let-values ([(source object found?) (search-library 'load-module! name)])
+          (unless source (assertion-violation 'load-module! "not a module" name))))
       (run-module! name)
       (unless (module-loaded? name) (assertion-violation 'load-module! "not a module" name))))
+
+  ;;; Plugins a form makes
+
+  (define (made-plugin? name) (eq? (hashtable-ref found-libraries name #f) 'made))
+
+  (define (remedy name) (if (made-plugin? name) "evaluate its whole plugin form again" "restart Tuna"))
+
+  ;; Chez makes a library that is entered again another instance, which the
+  ;; code that imported the first does not see. A plugin's procedures are the
+  ;; same changeable ones in each instance, so running the last gives every
+  ;; caller its procedures.
+  (define (note-made-plugin! name)
+    (check-main-thread 'plugin)
+    (hashtable-set! found-libraries name 'made)
+    (let ([m (hashtable-ref modules name #f)])
+      (when m
+        (hashtable-set! modules name (make-module-state (module-state-name m)))
+        (run-module! name))))
+
+  ;; A form that took the name of a file or of a loaded library would leave
+  ;; that library's importers with the old one. A process with no lookup,
+  ;; such as a tool that only expands the code, has none to protect.
+  (define (library-of-name name)
+    (and module-search (not (made-plugin? name))
+         (or (module-file name) (and (member name (library-list)) "a loaded library"))))
 
   (meta define (import-specs forms)
     (let loop ([forms forms] [specs '()])
@@ -273,15 +303,10 @@
       [(i . specs) (and (identifier? #'i) (free-identifier=? #'i #'import))]
       [_ #f]))
 
-  ;; R6RS forbids exporting an assigned variable, so a % name the module's
-  ;; own code sets is module state, kept unexported; any other assigned name
-  ;; is the error Chez reports.
-  (meta define (assigned-private-names forms)
+  (meta define (assigned-names forms)
     (let walk ([x forms] [found '()])
       (cond
-        [(and (pair? x) (eq? (car x) 'set!) (pair? (cdr x)) (symbol? (cadr x))
-              (let ([s (symbol->string (cadr x))]) (and (fx> (string-length s) 0) (char=? (string-ref s 0) #\%)))
-              (not (memq (cadr x) found)))
+        [(and (pair? x) (eq? (car x) 'set!) (pair? (cdr x)) (symbol? (cadr x)) (not (memq (cadr x) found)))
          (walk (cddr x) (cons (cadr x) found))]
         [(pair? x) (walk (cdr x) (walk (car x) found))]
         [(vector? x) (walk (vector->list x) found)]
@@ -291,7 +316,7 @@
     (let ([s (symbol->string (syntax->datum id))])
       (and (fx> (string-length s) 0) (char=? (string-ref s 0) #\%))))
 
-  (meta define (assigned-state? id lookup)
+  (meta define (assigned? id lookup)
     (let ([probe (datum->syntax id 'this-module)])
       (and (not (unbound-identifier? probe))
            (let ([assigned (lookup probe #'assigned-property)])
@@ -345,6 +370,25 @@
         (define-changeable! (module-state-name (module-of module)) symbol value doc)
         value))
 
+  ;; Chez lets no code outside a library name a variable the library assigns,
+  ;; and what eval-in-module compiles is outside, so a private name's value is
+  ;; in a box, and its place is (box). Nor does Chez export a variable that is
+  ;; assigned, so a public name's place is one that never is.
+  (define place)
+
+  (define assigned-name
+    (make-variable-transformer
+      (lambda (x)
+        (lambda (lookup)
+          (define (value id) (syntax-case (lookup id #'place) () [(state) #'(unbox state)] [variable #'variable]))
+          (syntax-case x (set!)
+            [(set! id new)
+             (syntax-case (lookup #'id #'place) ()
+               [(state) #'(set-box! state new)]
+               [_ (syntax-violation 'set! (format "a public name cannot be assigned; call it %~a, not" (syntax->datum #'id)) #'id)])]
+            [(id . arguments) (identifier? #'id) #`(#,(value #'id) . arguments)]
+            [id (identifier? #'id) (value #'id)])))))
+
   ;; Chez names a procedure after the variable it is first bound to, so the
   ;; value is bound first to a variable named with the exported name: an
   ;; error or a stack sample then says which module's definition it is.
@@ -367,13 +411,23 @@
            (let-values ([(name expr doc) (parts x)])
              (let ([module (site-module name lookup)])
                (if module
-                   (with-syntax ([name name] [expr expr] [doc doc] [module (datum->syntax name module)]
-                                 [symbol (datum->syntax name (prefixed-symbol module (syntax->datum name)))])
-                     (if (or (private-name? #'name) (assigned-state? #'name lookup))
-                         #'(define name (define-value 'module 'symbol (let ([symbol expr]) symbol) doc))
-                         #'(begin
-                             (define name (define-value 'module 'symbol (let ([symbol expr]) symbol) doc))
-                             (export (rename (name symbol))))))
+                   (let ([symbol (datum->syntax name (prefixed-symbol module (syntax->datum name)))])
+                     (with-syntax ([name name] [symbol symbol]
+                                   [value #`(define-value '#,(datum->syntax name module) '#,symbol (let ([#,symbol #,expr]) #,symbol) #,doc)]
+                                   ;; A name written in this template would bring the template's
+                                   ;; whole scope into the module's object, 33 KB.
+                                   [(state) (generate-temporaries #'(name))])
+                       (cond
+                         [(not (assigned? #'name lookup))
+                          (if (private-name? #'name)
+                              #'(define name value)
+                              #'(begin (define name value) (export (rename (name symbol)))))]
+                         [(private-name? #'name)
+                          #'(begin (define state (box value)) (define-syntax name assigned-name) (define-property name place #'(state)))]
+                         [else
+                          #'(begin
+                              (define state value) (define-syntax name assigned-name) (define-property name place #'state)
+                              (export (rename (state symbol))))])))
                    #'(define head body ...))))]))))
 
   (define-syntax module-forms
@@ -393,12 +447,14 @@
           [(k name running form rest ...)
            (chez-definition? #'form)
            (let ([module (syntax->datum #'name)])
-             (with-syntax ([(defined ...) (remp (lambda (id) (or (private-name? id) (assigned-state? id lookup)))
-                                                (form-defined-names #'form lookup))])
+             (with-syntax ([(defined ...) (remp private-name? (form-defined-names #'form lookup))])
                (with-syntax ([(symbol ...)
                               (map (lambda (id) (datum->syntax id (prefixed-symbol module (syntax->datum id))))
                                    #'(defined ...))])
                  #'(begin form (export (rename (defined symbol) ...)) (k name running rest ...)))))]
+          [(k name running (p . parts) rest ...)
+           (and (identifier? #'p) (eq? (syntax->datum #'p) 'plugin) (unbound-identifier? #'p))
+           (syntax-violation 'plugin "a plugin is made at the top level, or by its file's first form, not here" #'(p . parts) #'p)]
           [(k name running form rest ...)
            #'(begin form (k name running rest ...))]))))
 
@@ -410,8 +466,8 @@
   (define-syntax this-module-name
     (lambda (x) (syntax-violation 'this-module "only in a module's code" x)))
 
-  ;; this-module and %scope are captured on purpose, from the keyword the
-  ;; loader writes in the module's own context. A form given to %scope takes
+  ;; this-module and %scope are captured on purpose, in the context of an
+  ;; identifier of the module's own, author. A form given to %scope takes
   ;; that context, so it sees what the module's top-level code sees; that is
   ;; how eval-in-module works. The author's forms go in a module nested
   ;; inside the import of the names Tuna replaces, so that they may define
@@ -419,13 +475,13 @@
   (define-syntax tuna-module-body
     (lambda (x)
       (syntax-case x ()
-        [(k name form ...)
-         (with-syntax ([this-module (datum->syntax #'k 'this-module)]
-                       [%scope (datum->syntax #'k '%scope)]
-                       [scope-symbol (datum->syntax #'k (prefixed-symbol (syntax->datum #'name) '%scope))]
-                       [replaced (datum->syntax #'k '(tuna replaced))]
-                       [specs (datum->syntax #'k (import-specs #'(form ...)))]
-                       [assigned (datum->syntax #'k (assigned-private-names (syntax->datum #'(form ...))))])
+        [(_ author name form ...)
+         (with-syntax ([this-module (datum->syntax #'author 'this-module)]
+                       [%scope (datum->syntax #'author '%scope)]
+                       [scope-symbol (datum->syntax #'author (prefixed-symbol (syntax->datum #'name) '%scope))]
+                       [replaced (datum->syntax #'author '(tuna replaced))]
+                       [specs (datum->syntax #'author (import-specs #'(form ...)))]
+                       [assigned (datum->syntax #'author (assigned-names (syntax->datum #'(form ...))))])
            #'(begin
                (implicit-exports #t)
                (import replaced)
@@ -442,6 +498,23 @@
                  (define running (module-started! 'name 'specs))
                  (module-forms name running form ...))
                (export (import body))))])))
+
+  (define-syntax tuna-file-body
+    (lambda (x)
+      (syntax-case x ()
+        [(k name first form ...)
+         (equal? (heading-name (syntax->datum #'first)) (syntax->datum #'name))
+         #'(tuna-module-body k name form ...)]
+        [(_ name . forms)
+         ;; An empty file's error has no place, and no who, for which the
+         ;; report puts the file.
+         (syntax-violation (and (pair? (syntax->datum #'forms)) 'plugin)
+           (let ([name (syntax->datum #'name)])
+             (format "a file imported as ~s starts with (plugin ~s), not" name (if (null? (cdr name)) (car name) name)))
+           (syntax-case #'forms ()
+             [((p given) . rest) (heading-name (syntax->datum #'(p given))) #'given]
+             [(first . rest) #'first]
+             [_ #'forms]))])))
 
   ;;; Evaluating in a module
 
@@ -481,8 +554,8 @@
   (define (documentation-string body)
     (and (pair? body) (string? (car body)) (pair? (cdr body)) (car body)))
 
-  (define (restart-needed message . irritants)
-    (apply errorf 'eval-in-module (string-append message "; restart Tuna to apply it") irritants))
+  (define (restart-needed m message . irritants)
+    (apply errorf 'eval-in-module (string-append message "; " (remedy (module-state-name m)) " to apply it") irritants))
 
   ;; A value is an immutable variable the module's compiled code may have
   ;; folded in, and a macro or record type was used when that code
@@ -505,7 +578,7 @@
                [(null? (cdr forms)) (eval-in-module (car forms) name)]
                [else (eval-in-module (car forms) name) (loop (cdr forms))]))]
           [(and (pair? form) (memq (car form) chez-definition-symbols))
-           (restart-needed "~s defines syntax, a record type or values" (car form))]
+           (restart-needed m "~s defines syntax, a record type or values" (car form))]
           [else (evaluate-form-in-module! m form)]))))
 
   (define (define-in-module! m defined expr doc)
@@ -513,15 +586,15 @@
       (cond
         [(own-procedure? name symbol)
          (let ([v (evaluate-in m expr added)])
-           (unless (procedure? v) (restart-needed "the new value of ~s is not a procedure" defined))
+           (unless (procedure? v) (restart-needed m "the new value of ~s is not a procedure" defined))
            (define-changeable! name symbol v doc)
            (void))]
         [(bound-in-module? m defined)
-         (restart-needed "~s is a value, syntax or import of module ~s" defined name)]
+         (restart-needed m "~s is a value, syntax or import of module ~s" defined name)]
         [else
          (let* ([w (make-changeable-wrapper symbol)]
                 [v (evaluate-in m expr (cons (cons defined w) added))])
-           (unless (procedure? v) (restart-needed "~s is a new value, not a procedure" defined))
+           (unless (procedure? v) (restart-needed m "~s is a new value, not a procedure" defined))
            (define-changeable! name symbol v doc w)
            (note-added! m (list (cons symbol w)))
            (void))])))
@@ -701,7 +774,9 @@
 
   ;; An import here only binds names, so it is interpreted, not compiled.
   (define (sync-module! name)
-    (let ([privates (private-definitions name)])
+    ;; A made plugin's procedures are bound by value, as a % procedure is, so
+    ;; that new code can name one the plugin's last form has dropped.
+    (let ([privates (if (made-plugin? name) (module-definitions name) (private-definitions name))])
       (call-with-library-lock (lambda () (interpret `(import ,name) top-level)))
       (for-each (lambda (d) (define-top-level-value (car d) (cdr d) top-level)) privates)
       (for-each (lambda (symbol) (hashtable-set! exporters symbol name))

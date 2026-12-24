@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins))
 
 (define (write-file! path text)
@@ -12,13 +13,13 @@
   (write-file! (format "~a/mine/plugins/~a/src/~a.sls" (getenv "HOME") name name) text))
 
 (install-local! "spell"
-  "#!tuna\n(define (language) \"en\")\n(define (dictionary-path) (string-append \"/usr/share/dict/\" (language)))\n")
-(install-local! "proofing" "#!tuna\n(import (spell))\n(override-set! spell:language (lambda () \"proofing\"))\n")
-(install-local! "proofing2" "#!tuna\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"proofing2\"))\n")
+  "#!tuna\n(plugin spell)\n(define (language) \"en\")\n(define (dictionary-path) (string-append \"/usr/share/dict/\" (language)))\n")
+(install-local! "proofing" "#!tuna\n(plugin proofing)\n(import (spell))\n(override-set! spell:language (lambda () \"proofing\"))\n")
+(install-local! "proofing2" "#!tuna\n(plugin proofing2)\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"proofing2\"))\n")
 
 (at-repl `(source mine (local ,(string-append (getenv "HOME") "/mine"))))
 
-(import (spell) (saver))
+(import (spell) (saver) (counter))
 
 (define first '(changes first))
 (define second '(changes second))
@@ -57,6 +58,15 @@
   (check-equal? #f (definition-documentation saver:save!))
   (advice-remove! saver:save! announce)
   (check-equal? '(((saver) define)) (changes-of saver:save!)))
+
+(test "a procedure that reads or assigns its module's private state is redefined, and the state stays"
+  (check-equal? '(1 "one") (counter:next!))
+  (eval-in-module '(define (next!) (set! %count (+ %count 10)) (list %count (%spell %count))) '(counter))
+  (check-equal? '(11 "one") (counter:next!))
+  (eval-in-module '(define (count) %count) '(counter))
+  (check-equal? 11 (eval-in-module '(count) '(counter)))
+  (eval-in-module '(set! %spell number->string) '(counter))
+  (check-equal? '(21 "21") (counter:next!)))
 
 (test "advice wraps the definition in effect, the newest outermost, and changes are listed newest first"
   (define (bracket save! path) (string-append "[" (save! path) "]"))

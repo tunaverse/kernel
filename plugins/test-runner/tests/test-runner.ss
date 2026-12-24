@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner))
 
 (define (home name) (string-append (getenv "HOME") "/" name))
@@ -16,7 +17,7 @@
 (test "a failing check is written to standard error, naming the file and line, and the file goes on"
   (let-values ([(status errors) (test-runner:run-file "runner/fails-a-check.ss" (home "check"))])
     (check-equal? 0 status)
-    (check (contains? errors "runner/fails-a-check.ss:4:3: FAIL in one is two"))))
+    (check (contains? errors "runner/fails-a-check.ss:5:3: FAIL in one is two"))))
 
 (test "a raise outside a test is reported and ends the file with status 1"
   (let-values ([(status errors) (test-runner:run-file "runner/raises.ss" (home "raises"))])
@@ -222,7 +223,7 @@
         (call-with-output-file (string-append tree "/" (car entry)) (lambda (p) (put-string p (cdr entry)))))
       '(("src/tuna.sls" . "")
         ("plugins/.keep" . "")
-        ("tests/lib/probe.sls" . "#!tuna\n(define (answer) 42)\n")
+        ("tests/lib/probe.sls" . "#!tuna\n(plugin probe)\n(define (answer) 42)\n")
         ("tests/probe.ss" . "(import (tuna) (probe))\n(unless (= 42 (probe:answer)) (exit 2))\n")))
     (let-values ([(status errors) (test-runner:run-file (string-append tree "/tests/probe.ss") (home "probe"))])
       (check-equal? "" errors)

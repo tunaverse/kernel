@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (start-test) (plugins process) (tuna version))
 
 (define (home name)
@@ -71,7 +72,7 @@
     (shell "cp" "-R" (string-append installed "/plugins") bin)
     (shell "ln" "-s" (string-append installed "/libraries") (string-append bin "/libraries"))
     (shell "mkdir" "-p" (string-append bin "/plugins/own/src"))
-    (write-file! (string-append bin "/plugins/own/src/own.sls") "#!tuna\n(define (where) \"beside the program\")\n")
+    (write-file! (string-append bin "/plugins/own/src/own.sls") "#!tuna\n(plugin own)\n(define (where) \"beside the program\")\n")
     (shell "ln" "-s" (string-append bin "/tuna") (string-append folder "/linked-tuna"))
     (write-file! (string-append folder "/.config/tuna/init.ss")
       "(import (own))\n(call-with-output-file (string-append (getenv \"HOME\") \"/seen\") (lambda (p) (write (own:where) p)) 'replace)\n(exit)\n")
@@ -100,7 +101,7 @@
     (mkdir own)
     (write-file! (string-append own "/start.sls")
       (string-append
-        "#!tuna\n(import (plugins))\n"
+        "#!tuna\n(plugin start)\n(import (plugins))\n"
         "(call-with-output-file (string-append (getenv \"HOME\") \"/seen\")\n"
         "  (lambda (p) (write (list 'own (command-line-arguments) (module-file '(plugins))) p)) 'replace)\n"
         "(spawn-task (lambda (restore) (exit 0)))\n"))

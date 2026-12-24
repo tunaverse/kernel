@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins-test))
 
 (define (who-module folder name)

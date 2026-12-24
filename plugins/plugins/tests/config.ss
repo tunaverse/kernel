@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define spell-root (plugins-test:home-path "src" "spell" "src"))
@@ -48,6 +49,9 @@
                 (plugins-test:take-notes!))
   (check-equal? '(((init) "en-GB")) (settings)))
 
+(test "a line has no value, whatever its last config form's is"
+  (check-equal? (void) (plugins-test:at-repl '(use-plugin spell (config 5)))))
+
 (test "a line evaluated alone as the configuration's runs its config forms as the configuration's"
   (plugins-test:as-configuration '(use-plugin spell (local "~/src/spell") (config (spell:set-language! "de"))))
   (check-equal? '(((init) "de")) (settings)))
@@ -75,9 +79,9 @@
 (test "a line that raises is reported once with its line, its config forms do not run, and each failing config form of a line that loads is reported with its line"
   (plugins-test:write-module! (plugins-test:home-path "src" "broken" "src") '(broken)
     '((define (level) 1) (car '())))
-  (plugins-test:write-file! (plugins-test:home-path "src" "nothere" "src" "other.sls") "#!tuna\n(define (x) 1)\n")
+  (plugins-test:write-file! (plugins-test:home-path "src" "nothere" "src" "other.sls") "#!tuna\n(plugin other)\n(define (x) 1)\n")
   (plugins-test:at-repl '(spell:unset-language!))
-  (plugins-test:commit! "dict" '(("src/dict.sls" . "#!tuna\n(define (words) '(\"a\" \"b\"))\n")))
+  (plugins-test:commit! "dict" '(("src/dict.sls" . "#!tuna\n(plugin dict)\n(define (words) '(\"a\" \"b\"))\n")))
   (plugins-test:write-file! (plugins-test:configuration-path)
     (string-append
       "(import (tuna) (plugins-test))\n"

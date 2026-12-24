@@ -11,7 +11,7 @@ cp -R Makefile build.ss check.ss boot src lib plugins "$dir/tree/"
 cp -Rp build/bin "$dir/first"
 (cd "$dir/tree" && rm -rf .git lib/*/.git && git init -q && git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false commit -q --allow-empty -m tree &&
   ${MAKE:-make} -s exe SCHEME="$scheme" > "$dir/log" 2>&1) || { cat "$dir/log" >&2; exit 1; }
-printf '#!tuna\n(define (who) "mine")\n' > "$dir/home/.config/tuna/lib/a.sls"
+printf '#!tuna\n(plugin a)\n(define (who) "mine")\n' > "$dir/home/.config/tuna/lib/a.sls"
 printf '(import (tuna) (a))\n(display (a:who))\n(exit)\n' > "$dir/home/.config/tuna/init.ss"
 
 start() {

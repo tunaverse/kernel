@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins-test))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
@@ -17,7 +18,7 @@
 (define lib-commit
   (plugins-test:commit! "with-library"
     (list (cons "tuna.manifest" (plugins-test:forms-text (list library-line)))
-          (cons "src/counting.sls" (plugins-test:module-text '((import (counted)) (define (who) (counted))))))))
+          (cons "src/counting.sls" (plugins-test:module-text 'counting '((import (counted)) (define (who) (counted))))))))
 
 (define (start home forms results . store)
   (let-values ([(status result errors) (apply plugins-test:start-scenario home forms results store)])
@@ -95,14 +96,14 @@
          [waiting (plugins-test:home-path "waiting")]
          [go (plugins-test:home-path "go")]
          [forms `((use-plugin waiter (local ,folder)) (import (tuna)))])
-    (plugins-test:write-file! source (plugins-test:module-text '((define (who) "w1"))))
+    (plugins-test:write-file! source (plugins-test:module-text 'waiter '((define (who) "w1"))))
     (check-equal? '("w1") (start home forms '((waiter:who))))
     (let* ([object (find (lambda (f) (plugins-test:contains? f "/waiter.so"))
                          (plugins-test:files-under (plugins-test:scenario-file home ".cache" "tuna" "compiled")))]
            [old (bytes object)]
            [result (plugins-test:scenario-file home "result")])
       (plugins-test:write-file! source
-        (plugins-test:module-text
+        (plugins-test:module-text 'waiter
           `((define-syntax wait-for-go
               (lambda (x)
                 (call-with-output-file ,waiting (lambda (p) (write 'waiting p)) 'replace)

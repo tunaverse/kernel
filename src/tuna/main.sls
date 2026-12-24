@@ -1,7 +1,7 @@
 (library (tuna main)
   (export main)
   (import (except (chezscheme) exit) (prefix (only (chezscheme) exit) chez-) (lang loader)
-          (tuna version) (tuna kernel) (tuna modules))
+          (tuna version) (tuna kernel) (tuna modules) (tuna settings))
 
   ;; The kernel reads only these; the rest of the command line is the
   ;; plugins'.
@@ -71,15 +71,10 @@
     (install-module-lookup! own-directories start-roots)
     (install-loader!)
     ;; Modules are compiled within top-level forms, which are evaluated
-    ;; without inspector information. Modules keep each procedure's
-    ;; source for backtraces but not the rest of inspector information,
-    ;; which makes every module object slower to load. The compile
-    ;; settings are thread parameters that code on the main thread may
-    ;; set; a module compiled unsafe could read past a vector's end, and
-    ;; one compiled without traps could not be stopped. A library's file is
-    ;; expanded in the interaction environment, the top level, where a user
-    ;; may have defined library or import as a variable, so it is expanded
-    ;; in a top level of Chez's own.
+    ;; without inspector information. A library's file is expanded in the
+    ;; interaction environment, the top level, where a user may have defined
+    ;; library or import as a variable, so it is expanded in a top level of
+    ;; Chez's own.
     (compile-library-handler
       (let ([compile-library (compile-library-handler)]
             [chez-top-level (copy-environment (scheme-environment) #t)])
@@ -90,14 +85,10 @@
                   (raise (condition (make-who-condition source) c))
                   (raise-continuable c)))
             (lambda ()
-              (parameterize ([generate-inspector-information #f]
-                             [generate-procedure-source-information #t]
-                             [optimize-level 2]
-                             [enable-unsafe-application #f]
-                             [enable-unsafe-variable-reference #f]
-                             [generate-interrupt-trap #t]
-                             [interaction-environment chez-top-level])
-                (compile-library source object)))))))
+              (call-with-module-settings
+                (lambda ()
+                  (parameterize ([interaction-environment chez-top-level])
+                    (compile-library source object)))))))))
     (start-top-level!)
     ;; Imported at the top level, so the top level gets its compile-time
     ;; information as well as its body. Nothing would ever run after a

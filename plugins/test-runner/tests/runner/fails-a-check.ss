@@ -1,3 +1,4 @@
+#!tuna
 (import (test))
 
 (test "one is two"

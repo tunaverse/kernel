@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins library-lines) (plugins process))
 
 (define tree (path-parent (test-runner:plugins-folder)))
@@ -35,7 +36,7 @@
 (define home (plugins-test:scenario "systems"))
 
 (plugins-test:write-file! (plugins-test:scenario-file home ".config" "tuna" "lib" "x.sls")
-  (plugins-test:module-text '((import (elsewhere)) (define (y) 'x))))
+  (plugins-test:module-text 'x '((import (elsewhere)) (define (y) 'x))))
 
 (define configuration
   `((source tuna (local ,tree))
@@ -100,8 +101,8 @@
   (let* ([folder (string-append (getenv "HOME") "/own-lib")]
          [lib (string-append folder "/lib")]
          [file (string-append folder "/tests/uses-own.ss")])
-    (plugins-test:write-file! (string-append lib "/own/outer.sls") (plugins-test:module-text '((import (own inner)))))
-    (plugins-test:write-file! (string-append lib "/own/inner.sls") (plugins-test:module-text '((import (elsewhere)))))
+    (plugins-test:write-file! (string-append lib "/own/outer.sls") (plugins-test:module-text '(own outer) '((import (own inner)))))
+    (plugins-test:write-file! (string-append lib "/own/inner.sls") (plugins-test:module-text '(own inner) '((import (elsewhere)))))
     (plugins-test:write-file! file "(import (own outer))\n")
     (check-equal? 'elsewhere (plugins:skipped-by file lib))
     (check-equal? #f (plugins:skipped-by file #f))

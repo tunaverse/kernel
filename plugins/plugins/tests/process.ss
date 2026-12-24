@@ -1,3 +1,4 @@
+#!tuna
 (import (test) (plugins process)
         (rename (only (chezscheme) fork-thread sleep) (fork-thread chez:fork-thread) (sleep chez:sleep)))
 

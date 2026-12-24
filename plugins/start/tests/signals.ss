@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (start-test))
 
 (define (file home name) (string-append home "/" name))

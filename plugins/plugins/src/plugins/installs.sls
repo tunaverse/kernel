@@ -1,6 +1,5 @@
 (library (plugins installs)
   (export
-    install-id?
     delete-tree
     write-file-atomically!
     run-git
@@ -17,13 +16,6 @@
     reserved-library-name?)
   (import (chezscheme) (plugins process) (plugins files) (plugins steps)
           (only (tuna) current-task fork-task join-task make-cancelled cancelled?))
-
-  (define (install-id? x)
-    (and (symbol? x)
-         (let ([s (symbol->string x)])
-           (and (fx> (string-length s) 0)
-                (not (char=? (string-ref s 0) #\.))
-                (not (memv #\/ (string->list s)))))))
 
   (define (delete-tree path)
     (cond

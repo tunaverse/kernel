@@ -230,12 +230,26 @@
     ;; source is gone, which it would load.
     (library-search-handler
       (let ([search (library-search-handler)])
+        ;; A name with no file, such as (plugins nosuch), is looked for as a
+        ;; part of the module above it. The loader tells a part from the
+        ;; module by the two objects' names, which it gets from this search:
+        ;; told "object", as Chez is, it would compile the whole module
+        ;; again and replace the one that is loaded.
+        (define (part-of-module? who name source directories extensions)
+          (and (pair? (cdr name))
+               (let-values ([(above object found?) (search who (list-head name (fx- (length name) 1)) directories extensions)])
+                 (equal? above source))))
         (lambda (who name directories extensions)
           (let-values ([(source object found?) (search who name directories extensions)])
             (if source
                 (begin
                   (compile-library-handler
                     (lambda (given given-object)
-                      (if (eq? given source) (provide! name source object) (compile given given-object))))
+                      (cond
+                        [(not (eq? given source)) (compile given given-object)]
+                        [(part-of-module? who name source directories extensions)
+                         (make-folders! (path-parent object))
+                         (parameterize ([library-search-handler search]) (compile source object))]
+                        [else (provide! name source object)])))
                   (values source "object" #f))
                 (values #f #f #f))))))))

@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner))
 
 (define (raised thunk) (guard (c [#t c]) (thunk) #f))

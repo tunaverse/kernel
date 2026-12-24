@@ -1,3 +1,4 @@
+#!tuna
 (import (test))
 
 (test "a #!lang/chez library in lib/ is compiled into the configuration's compiled folder with the language from Tuna's boot file"

@@ -1,8 +1,9 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define folder (plugins-test:home-path "reached"))
 
-(define (write-module! path forms) (plugins-test:write-file! (string-append folder "/" path) (plugins-test:module-text forms)))
+(define (write-module! path forms) (plugins-test:write-file! (string-append folder "/" path) (plugins-test:module-text (string->symbol (path-root (path-last path))) forms)))
 
 (define (write-test! name text)
   (let ([path (string-append folder "/files/tests/" name)])

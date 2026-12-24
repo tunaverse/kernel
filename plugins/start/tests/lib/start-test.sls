@@ -1,4 +1,5 @@
 #!tuna
+(plugin start-test)
 (import (test-runner)
         (only (process) spawn-process process-options process-id process-stdin process-stdout process-stderr
               process-wait process-signal! process-kill! exit-status-code exit-status-signal environment-variables)

@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins-test) (plugins locks))
 
 ;; A Tuna of its own, whose lib/ holds the modules given.
@@ -5,7 +6,7 @@
 
 (define (write-lib! home name text) (plugins-test:write-file! (lib-file home name) text))
 
-(define (saying who) (plugins-test:module-text `((define (who) ,who))))
+(define (saying name who) (plugins-test:module-text name `((define (who) ,who))))
 
 (define (compiled home)
   (list-sort string<?
@@ -52,7 +53,7 @@
     (found home)))
 
 (define (slow home who)
-  (plugins-test:module-text
+  (plugins-test:module-text 'slow
     `((include "part.ss") ,(waiting-macro 'wait (in home "waiting") (in home "go") who) (define (who) (list (wait) (part))))))
 
 (define (part value) (format "(define (part) ~s)\n" value))
@@ -83,12 +84,12 @@
 
 (test "a module that holds nothing yet is kept, and so is what imports it"
   (let ([home (plugins-test:scenario "nothing")])
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) "high"))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) "high"))))
     (for-each
       (lambda (text)
         (write-lib! home "low.sls" text)
         (check (kept? home (lambda () (check-equal? '("high") (starts home '((high)) '((high:who))))))))
-      '("#!tuna\n" "#!tuna\n;; to be written\n"))))
+      '("#!tuna\n(plugin low)\n" "#!tuna\n(plugin low)\n;; to be written\n"))))
 
 ;; What the home's Tuna says of imports that fail.
 (define (complaint home imports)
@@ -97,8 +98,8 @@
 
 (test "a module whose file is gone is not found, though its object is there"
   (let ([home (plugins-test:scenario "gone")])
-    (write-lib! home "low.sls" (saying "low"))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (low:who)))))
+    (write-lib! home "low.sls" (saying 'low "low"))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (low:who)))))
     (check-equal? '("low") (starts home '((high)) '((high:who))))
     (delete-file (lib-file home "low.sls"))
     (check (plugins-test:contains? (complaint home '((high))) "library (low) not found"))))
@@ -107,10 +108,10 @@
 (test "a broken module does not stop one that imported it through a macro and does no more"
   (let* ([home (plugins-test:scenario "no-more")] [names '(b0 b1 b2 b3 b4 b5 b6 b7 b8 b9)])
     (define (write-macro! imports)
-      (write-lib! home "a.sls" (plugins-test:module-text `((define-syntax used (syntax-rules () [(_) (let () (import ,@imports) "used")]))))))
-    (for-each (lambda (name) (write-lib! home (format "~a.sls" name) (saying "b"))) names)
+      (write-lib! home "a.sls" (plugins-test:module-text 'a `((define-syntax used (syntax-rules () [(_) (let () (import ,@imports) "used")]))))))
+    (for-each (lambda (name) (write-lib! home (format "~a.sls" name) (saying name "b"))) names)
     (write-macro! (map list names))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (a)) (define (who) (a:used)))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (a)) (define (who) (a:used)))))
     (check-equal? '("used") (starts home '((high)) '((high:who))))
     (write-macro! '((chezscheme)))
     (for-each (lambda (name) (write-lib! home (format "~a.sls" name) "#!tuna\n(define\n")) names)
@@ -120,7 +121,7 @@
   (let ([home (plugins-test:scenario "fails")] [names '(m0 m1 m2 m3 m4 m5 m6 m7)])
     (define (write-low! failing)
       (write-lib! home "m0.sls"
-        (plugins-test:module-text
+        (plugins-test:module-text 'm0
           `((define-syntax tried
               (lambda (x)
                 (call-with-output-file ,(in home "tried") (lambda (p) (write-char #\x p)) 'append)
@@ -129,7 +130,7 @@
     (write-low! #f)
     (let loop ([names names])
       (when (pair? (cdr names))
-        (write-lib! home (format "~a.sls" (cadr names)) (plugins-test:module-text `((import (,(car names))) (define (who) "high"))))
+        (write-lib! home (format "~a.sls" (cadr names)) (plugins-test:module-text (cadr names) `((import (,(car names))) (define (who) "high"))))
         (loop (cdr names))))
     (check-equal? '("high") (starts home '((m7)) '((m7:who))))
     (write-low! #t)
@@ -144,7 +145,7 @@
 (test "a library whose file is broken after it is told of, though its importer was compiled before"
   (let ([home (plugins-test:scenario "after")] [text "(library (low) (export low) (import (chezscheme)) (define low 1))\n"])
     (write-lib! home "low.sls" text)
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) low))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) low))))
     (check-equal? '(1) (starts home '((high)) '((high:who))))
     (write-lib! home "low.sls" (string-append text "(\n"))
     (check (plugins-test:contains? (complaint home '((high))) "unexpected end-of-file"))))
@@ -152,7 +153,7 @@
 (test "a module that includes a file with no form in it is kept, and compiled again once the file holds one"
   (let ([home (plugins-test:scenario "empty")])
     (define (who) (car (starts home '((a)) '((a:who)))))
-    (write-lib! home "a.sls" (plugins-test:module-text '((define-syntax said (syntax-rules () [(_) "nothing"])) (define (who) (let () (include "part.ss") (said))))))
+    (write-lib! home "a.sls" (plugins-test:module-text 'a '((define-syntax said (syntax-rules () [(_) "nothing"])) (define (who) (let () (include "part.ss") (said))))))
     (for-each
       (lambda (text)
         (write-lib! home "part.ss" text)
@@ -168,7 +169,7 @@
   (let* ([home (plugins-test:scenario "filled")] [said (lambda (who) (format "(define-syntax said (syntax-rules () [(_) ~s]))\n" who))])
     (write-lib! home "part.ss" "")
     (write-lib! home "slow.sls"
-      (plugins-test:module-text
+      (plugins-test:module-text 'slow
         `((define-syntax said (syntax-rules () [(_) "nothing"]))
           (define (part) (include "part.ss") (said))
           ,(waiting-macro 'wait (in home "waiting") (in home "go") "slow")
@@ -183,7 +184,7 @@
     (write-part! "parts" "old")
     (write-part! "others" "new")
     (write-lib! home "slow.sls"
-      (plugins-test:module-text
+      (plugins-test:module-text 'slow
         `(,(included 'one) ,(waiting-macro 'wait (in home "waiting") (in home "go") '(begin)) (wait) ,(included 'two)
           (define (who) (list (one) (two))))))
     (check-equal? '("old" "new")
@@ -196,9 +197,9 @@
 (test "a file replaced by an older one is compiled again, and one put back as it was is not compiled a second time"
   (let* ([home (plugins-test:scenario "older")] [file (lib-file home "a.sls")])
     (define (who) (car (starts home '((a)) '((a:who)))))
-    (write-lib! home "a.sls" (saying "new"))
+    (write-lib! home "a.sls" (saying 'a "new"))
     (check-equal? "new" (who))
-    (write-lib! home "a.sls" (saying "old"))
+    (write-lib! home "a.sls" (saying 'a "old"))
     (system (format "touch -t 200001010000 ~a" file))
     (check-equal? "old" (who))
     (let ([time (file-modification-time (car (compiled home)))])
@@ -208,7 +209,7 @@
 
 (test "an object cut short, as by a crash of the system, is compiled again"
   (let ([home (plugins-test:scenario "cut")])
-    (write-lib! home "a.sls" (saying "whole"))
+    (write-lib! home "a.sls" (saying 'a "whole"))
     (check-equal? '("whole") (starts home '((a)) '((a:who))))
     (let* ([object (car (compiled home))] [bytes (call-with-port (open-file-input-port object) get-bytevector-all)])
       (for-each
@@ -223,7 +224,7 @@
       (format "(library (low) (export low m) (import (chezscheme)) (define (low) ~s) (define-syntax m (syntax-rules () [(_) (low)])))\n" who))
     (write-lib! home "low.sls" (low "first"))
     (check-equal? '("first") (starts home '((low)) '((m))))
-    (write-lib! home "slow.sls" (plugins-test:module-text `((import (low)) ,(waiting-macro 'wait waiting go "slow") (define (who) (list (wait) (m))))))
+    (write-lib! home "slow.sls" (plugins-test:module-text 'slow `((import (low)) ,(waiting-macro 'wait waiting go "slow") (define (who) (list (wait) (m))))))
     (start-finding! home '((slow)) '(slow:who))
     (wait-for waiting)
     (write-lib! home "low.sls" (low "second"))
@@ -234,9 +235,9 @@
 
 (test "a Tuna never waits for another's compile: with one in the middle of it, others compile the same module and different ones, and a start after them compiles nothing"
   (let* ([home (plugins-test:scenario "together")] [waiting (in home "waiting")] [go (in home "go")])
-    (write-lib! home "low.sls" (saying "low"))
-    (write-lib! home "quick.sls" (plugins-test:module-text '((import (low)) (define (who) (list "quick" (low:who))))))
-    (write-lib! home "slow.sls" (plugins-test:module-text `((import (low)) ,(waiting-macro 'wait waiting go "slow") (define (who) (list (wait) (low:who))))))
+    (write-lib! home "low.sls" (saying 'low "low"))
+    (write-lib! home "quick.sls" (plugins-test:module-text 'quick '((import (low)) (define (who) (list "quick" (low:who))))))
+    (write-lib! home "slow.sls" (plugins-test:module-text 'slow `((import (low)) ,(waiting-macro 'wait waiting go "slow") (define (who) (list (wait) (low:who))))))
     (start-finding! home '((slow)) '(slow:who))
     (wait-for waiting)
     (check-equal? '(("quick" "low")) (starts home '((quick)) '((quick:who))))
@@ -252,7 +253,7 @@
   (let* ([home (plugins-test:scenario "passed")] [waiting (in home "waiting")] [go (in home "go")])
     (define (times) (map file-modification-time (compiled home)))
     (write-lib! home "low.sls"
-      (plugins-test:module-text
+      (plugins-test:module-text 'low
         `((define-syntax wait
             (lambda (x)
               (unless (getenv "HURRIED")
@@ -260,7 +261,7 @@
                 (let loop () (unless (file-exists? ,go) (loop))))
               #'"low"))
           (define (who) (wait)))))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (list "high" (low:who))))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (list "high" (low:who))))))
     (start-finding! home '((low)) '(low:who))
     (wait-for waiting)
     (let-values ([(status result errors)
@@ -274,7 +275,7 @@
 
 (test "Chez's maybe-compile-library, called by the user's code, compiles the file it is given when that is newer"
   (let* ([home (plugins-test:scenario "by-hand")] [source (in home "b.ss")] [object (in home "b.so")])
-    (write-lib! home "a.sls" (saying "a"))
+    (write-lib! home "a.sls" (saying 'a "a"))
     (plugins-test:write-file! source "(library (b) (export b) (import (chezscheme)) (define b 1))\n")
     (check-equal? '(#t #f)
       (starts home '((a))
@@ -296,7 +297,7 @@
           (check-equal? "" errors)))
       (check-equal? '(("file" "file")) (starts home '((high)) '((high:who)))))
     (write-lib! home "low.sls" (kept-library "file" ""))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (list low (m))))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (list low (m))))))
     (plugins-test:write-file! source (kept-library "hand" ""))
     (check-by-hand! `(load-library ,source))
     (check-by-hand! '(import (low)) `(load-library ,source))
@@ -306,7 +307,7 @@
 (test "a module compiled against what the user's code put in the place of Tuna's own compile is compiled again at the next start"
   (let* ([home (plugins-test:scenario "same-name")] [source (in home "low.ss")])
     (write-lib! home "low.sls" (kept-library "file" ""))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (list low (m))))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (list low (m))))))
     (plugins-test:write-file! source (kept-library "hand" ""))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
@@ -330,7 +331,7 @@
 
 (test "a module compiled against a library of the program that the user's code defined again is compiled again at the next start"
   (let ([home (plugins-test:scenario "program-library")])
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (ansi)) (define (who) "high"))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (ansi)) (define (who) "high"))))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
                     '((import (tuna)) (eval '(library (ansi) (export low) (import (chezscheme)) (define low 1))) (import (high)))
@@ -341,7 +342,7 @@
 (test "with --start=, a module that imports one of the folder's is right after that one changes"
   (let* ([home (plugins-test:scenario "start-folder")] [bin (path-parent (car (command-line)))] [folder (in home "folder")] [found (in home "found")])
     (define (write-extra! value)
-      (plugins-test:write-file! (string-append folder "/extra.sls") (plugins-test:module-text `((define-syntax m (syntax-rules () [(_) ,value]))))))
+      (plugins-test:write-file! (string-append folder "/extra.sls") (plugins-test:module-text 'extra `((define-syntax m (syntax-rules () [(_) ,value]))))))
     (define (check-found! value)
       (when (file-exists? found) (delete-file found))
       (plugins-test:start-program-in-background bin home (list (string-append "--start=" folder)))
@@ -349,8 +350,8 @@
       (check-equal? value (call-with-input-file found read)))
     (let ([start (plugins-test:read-file (string-append bin "/plugins/start/src/start.sls"))])
       (plugins-test:write-file! (string-append folder "/start.sls")
-        (string-append "#!tuna\n(import (extra))" (substring start (string-length "#!tuna") (string-length start)))))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (extra)) (define (who) (extra:m)))))
+        (string-append "#!tuna\n(plugin start)\n(import (extra))" (substring start (string-length "#!tuna\n(plugin start)") (string-length start)))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (extra)) (define (who) (extra:m)))))
     (plugins-test:write-scenario-init! home
       `((import (tuna) (high)) (call-with-output-file ,found (lambda (p) (write (high:who) p))) (exit)))
     (for-each (lambda (value) (write-extra! value) (check-found! value) (check-found! value)) '("one" "two"))))
@@ -358,7 +359,7 @@
 (test "a library given another version is no failure of a module that asks for none"
   (let ([home (plugins-test:scenario "version")])
     (write-lib! home "low.sls" (kept-library "one" " (1)"))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (m)))))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (m)))))
     (check-equal? '("one") (starts home '((high)) '((high:who))))
     (write-lib! home "low.sls" (kept-library "two" " (2)"))
     (check-equal? '("two") (starts home '((high)) '((high:who))))))
@@ -378,8 +379,8 @@
 
 (test "a module is kept though the user has set how lists print"
   (let ([home (plugins-test:scenario "printing")])
-    (write-lib! home "low.sls" (saying "low"))
-    (write-lib! home "high.sls" (plugins-test:module-text '((import (low)) (define (who) (low:who)))))
+    (write-lib! home "low.sls" (saying 'low "low"))
+    (write-lib! home "high.sls" (plugins-test:module-text 'high '((import (low)) (define (who) (low:who)))))
     (check
       (kept? home
         (lambda ()
@@ -396,7 +397,7 @@
         [else (loop (+ i 1) count)]))))
 
 (define slow-module
-  (plugins-test:module-text '((define-syntax wait (lambda (x) (system "sleep 2.1") #''waited)) (define (who) (wait)))))
+  (plugins-test:module-text 'slow '((define-syntax wait (lambda (x) (system "sleep 2.1") #''waited)) (define (who) (wait)))))
 
 (define (times-told text)
   (occurrences "tuna: compiling modules that are new or changed, which is done once" text))
@@ -408,7 +409,7 @@
         (lambda (name) (write-lib! home name (string-append (plugins-test:read-file (lib-file home name)) ";; changed\n")))
         names))
     (write-lib! home "slow.sls" slow-module)
-    (for-each (lambda (name) (write-lib! home (string-append name ".sls") (saying name))) '("b" "c"))
+    (for-each (lambda (name) (write-lib! home (string-append name ".sls") (saying (string->symbol name) name))) '("b" "c"))
     (check-equal? '("c") (starts home '((slow) (b) (c)) '((c:who))))
     (change! "slow.sls" "b.sls" "c.sls")
     (check-equal? 1 (times-told (plugins-test:terminal-text home '())))
@@ -429,7 +430,7 @@
 (test "a Tuna that has started says nothing at a terminal of what it compiles after"
   (let ([home (plugins-test:scenario "started")])
     (write-lib! home "slow.sls" slow-module)
-    (write-lib! home "b.sls" (saying "b"))
+    (write-lib! home "b.sls" (saying 'b "b"))
     (plugins-test:write-scenario-init! home
       '((import (tuna))
         (spawn-task (lambda (restore) (eval '(import (slow) (b)) (interaction-environment)) (display "loaded") (exit)))))
@@ -441,7 +442,7 @@
   (let* ([home (plugins-test:scenario "in-use")] [go (in home "go")] [held (in home "held")]
          [other (plugins-test:scenario-file home ".cache" "tuna" "compiled" "another-program" "key")])
     (define (prune!) (starts home '((a) (plugins)) '((plugins:remove-unused!))))
-    (write-lib! home "a.sls" (saying "a"))
+    (write-lib! home "a.sls" (saying 'a "a"))
     (starts home '((a)) '((a:who)))
     (let* ([object (car (compiled home))] [left (string-append (path-parent (path-parent object)) "/new/left.new")])
       (plugins-test:write-file! (string-append other "/lib/a.so") "")
@@ -479,7 +480,7 @@
       (prune!)
       (check (kept?))
       (make! go))
-    (plugins-test:write-file! (in home "other/lib/a.sls") (saying "a"))
+    (plugins-test:write-file! (in home "other/lib/a.sls") (saying 'a "a"))
     ;; The first compiles the module and the second finds it compiled.
     (check-kept! (in home "waiting 1") (in home "go 1"))
     (check-kept! (in home "waiting 2") (in home "go 2"))

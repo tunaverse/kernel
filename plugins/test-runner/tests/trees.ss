@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins process))
 
 (define (copy! from to)

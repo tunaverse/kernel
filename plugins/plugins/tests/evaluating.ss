@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define loaded-calls 0)
@@ -33,7 +34,7 @@
 
 (test "install! refuses a name no source holds, and a local plugin is never updated"
   (check-equal? "no source holds nowhere" (plugins-test:raised-message (lambda () (plugins:install! 'nowhere))))
-  (plugins-test:write-file! (plugins-test:home-path "src" "notes" "src" "notes.sls") (plugins-test:module-text '((define (where) "notes"))))
+  (plugins-test:write-file! (plugins-test:home-path "src" "notes" "src" "notes.sls") (plugins-test:module-text 'notes '((define (where) "notes"))))
   (plugins:install! '(use-plugin notes (local "~/src/notes")))
   (check-equal? "notes is not from a git repository, so it is never updated" (plugins-test:raised-message (lambda () (plugins:plan-update 'notes))))
   (check-equal? #f (plugins:commit 'notes)))

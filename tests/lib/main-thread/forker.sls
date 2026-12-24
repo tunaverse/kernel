@@ -1,4 +1,5 @@
 #!tuna
+(plugin (main-thread forker))
 (define go (box #f))
 (define posted (box #f))
 (define seen (box #f))

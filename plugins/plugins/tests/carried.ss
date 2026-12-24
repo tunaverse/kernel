@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins-test) (plugins process) (plugins files))
 
 ;; Installations of this program that carry plugins of their own, made as

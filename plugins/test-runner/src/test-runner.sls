@@ -1,4 +1,5 @@
 #!tuna
+(plugin test-runner)
 (import (plugins) (plugins files) (plugins installs) (plugins process)
         (rename (only (chezscheme) collect-request-handler) (collect-request-handler chez:collect-request-handler)))
 

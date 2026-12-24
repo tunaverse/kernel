@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner))
 
 (let ([folder (getenv "TOGETHER")])

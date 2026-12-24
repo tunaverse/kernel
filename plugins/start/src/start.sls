@@ -1,5 +1,6 @@
 #!tuna
-(import (plugins) (plugins files))
+(plugin start)
+(import (plugins) (plugins files) (only (start script)))
 
 ;; The flags start owns are read from (command-line), which it leaves as it
 ;; is; the plugins see the rest in (command-line-arguments).
@@ -88,6 +89,11 @@ modules and the libraries its tests name, as a test run does, to a Tuna a test s
 ;; kill-emacs on SIGTERM and SIGHUP.
 (register-signal-handler 15 (lambda (signal) (exit)))
 (register-signal-handler 1 (lambda (signal) (exit)))
+
+;; What a #!tuna script finds bound with no import of its own. A tool that
+;; expands a script takes load for Chez's, which is called the same way.
+(eval '(import (start script)) (interaction-environment))
+(define-top-level-value 'load plugins:load (interaction-environment))
 
 ;; The configuration may rewrite the user's saved data, so asking for the
 ;; usage must not load it.

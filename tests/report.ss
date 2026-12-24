@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (only (tuna kernel) call-reporting) (only (tuna conditions) condition-text))
 
 ;; Chez finds a module stale when its source is newer than its object, and

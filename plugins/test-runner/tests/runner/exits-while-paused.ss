@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna))
 
 (spawn-task (lambda (restore) (exit)))

@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins-test) (plugins process))
 
 (define program
@@ -12,7 +13,7 @@
 (plugins-test:git! (plugins-test:remote-folder "prog") "checkout" "--quiet" "-B" "main" program)
 
 (define change (plugins-test:commit! "prog" '(("src/tuna/extra.ss" . ";; a change to the program\n"))))
-(define after-change (plugins-test:commit! "prog" '(("plugins/zeta/src/zeta.sls" . "#!tuna\n(define (who) 2)\n"))))
+(define after-change (plugins-test:commit! "prog" '(("plugins/zeta/src/zeta.sls" . "#!tuna\n(plugin zeta)\n(define (who) 2)\n"))))
 
 (define url (plugins-test:remote-url "prog"))
 

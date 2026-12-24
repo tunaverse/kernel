@@ -1,3 +1,4 @@
+#!tuna
 (import (test))
 
 (define (doubled-slash? s)

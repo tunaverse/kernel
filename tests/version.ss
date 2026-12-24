@@ -1,3 +1,4 @@
+#!tuna
 (import (test) (plugins process) (tuna version))
 
 (define (string-suffix? suffix s)

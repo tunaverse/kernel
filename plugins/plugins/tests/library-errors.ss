@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define (lib-file name) (plugins-test:home-path ".config" "tuna" "lib" (string-append name ".sls")))

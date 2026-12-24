@@ -1,3 +1,4 @@
+#!tuna
 (import (test))
 
 (test "the configuration loads as a task, which may pause"

@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins locks))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
@@ -41,7 +42,7 @@
       (check-equal? before (others)))))
 
 (test "install! of a git line with no commit writes the commit it installed"
-  (let ([single (plugins-test:commit! "single" (list (cons "src/gamma.sls" (plugins-test:module-text '((define (who) "gamma"))))))])
+  (let ([single (plugins-test:commit! "single" (list (cons "src/gamma.sls" (plugins-test:module-text 'gamma '((define (who) "gamma"))))))])
     (plugins:install! `(use-plugin gamma (git ,(plugins-test:remote-url "single"))))
     (check-equal? `(use-plugin gamma (git ,(plugins-test:remote-url "single")) (commit ,single)) (car (last-pair (configuration-lines))))
     (check-equal? "gamma" (plugins-test:at-repl '(gamma:who)))))
@@ -87,7 +88,7 @@
     (check-equal? (make-list 4 "only the main thread installs and removes plugins") outcome)))
 
 (test "an install pauses its task while git runs, so the main thread goes on"
-  (let* ([other (plugins-test:commit! "other" (list (cons "src/delta.sls" (plugins-test:module-text '((define (who) "delta"))))))]
+  (let* ([other (plugins-test:commit! "other" (list (cons "src/delta.sls" (plugins-test:module-text 'delta '((define (who) "delta"))))))]
          [meanwhile #f]
          [t (spawn-task (lambda (restore) (plugins:install! `(use-plugin delta (git ,(plugins-test:remote-url "other"))))))])
     (spawn-task (lambda (restore) (set! meanwhile (task-state t))))
@@ -110,7 +111,7 @@
 
 (test "a local plugin is its author's working tree, built only by tuna --install"
   (let ([home (plugins-test:scenario "local-build")] [folder (plugins-test:home-path "work" "epsilon")])
-    (plugins-test:write-file! (string-append folder "/src/epsilon.sls") (plugins-test:module-text '((define (who) "epsilon"))))
+    (plugins-test:write-file! (string-append folder "/src/epsilon.sls") (plugins-test:module-text 'epsilon '((define (who) "epsilon"))))
     (plugins-test:write-file! (string-append folder "/build.ss") (plugins-test:forms-text '((call-with-output-file "built" (lambda (p) (write 'built p)) 'replace))))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home `((import (tuna)) (use-plugin epsilon (local ,folder))) '((epsilon:who)))])
@@ -135,7 +136,7 @@
 (test "tuna --install compiles the libraries a body kept as data imports, as a job's worker is, which load only when the body first runs, so no Tuna compiles them later"
   (let ([home (plugins-test:scenario "worker-imports")] [folder (plugins-test:home-path "work" "zeta")])
     (plugins-test:write-file! (string-append folder "/src/zeta.sls")
-      (plugins-test:module-text '((define-syntax define-later
+      (plugins-test:module-text 'zeta '((define-syntax define-later
                                     (syntax-rules () [(_ (name) body ...) (define (name) (eval '(let () body ...)))]))
                                   (define-later (inner) (import (zeta inner)) (inner-answer)))))
     (plugins-test:write-file! (string-append folder "/src/zeta/inner.sls")

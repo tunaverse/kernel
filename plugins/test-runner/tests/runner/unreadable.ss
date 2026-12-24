@@ -1,2 +1,3 @@
+#!tuna
 (display "never runs")
 )

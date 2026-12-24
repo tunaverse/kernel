@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna))
 
 (let ([file (getenv "ENDED_HOME")])

@@ -1,4 +1,5 @@
 #!tuna
+(plugin plugins-test)
 (import (plugins) (plugins process) (test-runner))
 
 (define (home-path . parts)
@@ -39,11 +40,11 @@
   (call-with-string-output-port
     (lambda (p) (for-each (lambda (form) (write form p) (newline p)) forms))))
 
-;; One form per line, so the form at index i is on line i + 1.
-(define (module-text forms) (string-append "#!tuna\n" (forms-text forms)))
+;; One form per line, after the two lines that make the file the plugin.
+(define (module-text name forms) (format "#!tuna\n(plugin ~a)\n~a" name (forms-text forms)))
 
 (define (write-module! root name forms)
-  (write-file! (format "~a/~a~{/~a~}.sls" root (car name) (cdr name)) (module-text forms)))
+  (write-file! (format "~a/~a~{/~a~}.sls" root (car name) (cdr name)) (module-text name forms)))
 
 (define (write-lib-module! name forms) (write-module! (home-path ".config" "tuna" "lib") name forms))
 
@@ -287,7 +288,7 @@
       '()))
 
 (define (plugin-file name forms)
-  (cons (format "plugins/~a/src/~a.sls" name name) (module-text forms)))
+  (cons (format "plugins/~a/src/~a.sls" name name) (module-text name forms)))
 
 (define (contains? text part)
   (let ([n (string-length text)] [m (string-length part)])

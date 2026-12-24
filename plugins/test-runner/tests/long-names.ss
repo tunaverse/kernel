@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins) (plugins-test) (test-runner))
 
 (unless (eq? plugins:system 'linux) (test-runner:skip-file "only Linux limits the length of one argument"))
@@ -10,7 +11,7 @@
 
 (define (name i) (format "~a/plugins/many/tests/t~a.ss" tree i))
 
-(plugins-test:write-file! (string-append tree "/plugins/many/src/many.sls") (plugins-test:module-text '((define (one) 1))))
+(plugins-test:write-file! (string-append tree "/plugins/many/src/many.sls") (plugins-test:module-text 'many '((define (one) 1))))
 (for-each (lambda (i) (plugins-test:write-file! (name i) "(import (many) (test))\n(check-equal? 1 (many:one))\n")) (iota count))
 
 (test "files whose names together are longer than one argument of a program may be are compiled first, then run"

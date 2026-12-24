@@ -1,4 +1,5 @@
 #!tuna
+(plugin (main-thread poster))
 (define go (box #f))
 (define posted (box #f))
 (define ran (box #f))

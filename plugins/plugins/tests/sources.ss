@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins-test))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
@@ -9,9 +10,9 @@
 (define third-commit
   (plugins-test:commit! "third" (list (who-plugin "alpha" "third's alpha"))))
 (define single-commit
-  (plugins-test:commit! "single" (list (cons "src/delta.sls" (plugins-test:module-text '((define (who) "single's delta")))))))
+  (plugins-test:commit! "single" (list (cons "src/delta.sls" (plugins-test:module-text 'delta '((define (who) "single's delta")))))))
 (define nested-commit
-  (plugins-test:commit! "nested" (list (cons "tools/epsilon/src/epsilon.sls" (plugins-test:module-text '((define (who) "nested epsilon")))))))
+  (plugins-test:commit! "nested" (list (cons "tools/epsilon/src/epsilon.sls" (plugins-test:module-text 'epsilon '((define (who) "nested epsilon")))))))
 
 (define first (plugins-test:remote-url "first"))
 (define second (plugins-test:remote-url "second"))
@@ -108,11 +109,11 @@
 
 (test "a local source is used in place, as it is on disk at each start"
   (let ([home (plugins-test:scenario "local")] [folder (plugins-test:home-path "working-tree")])
-    (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text '((define (who) "theta 1"))))
+    (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text 'theta '((define (who) "theta 1"))))
     (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (tuna) (theta))) '((theta:who)))])
       (check-equal? '("theta 1") result)
       (check-equal? "" errors))
-    (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text '((define (who) "theta 2"))))
+    (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text 'theta '((define (who) "theta 2"))))
     (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (tuna) (theta))) '((theta:who)))])
       (check-equal? '("theta 2") result)
       (check-equal? '() (plugins-test:folders-in (plugins-test:store-path home "plugins"))))))
@@ -121,10 +122,10 @@
   (let ([home (plugins-test:scenario "foreign")]
         [c (plugins-test:commit! "foreign"
              (list (who-plugin "kappa" "kappa")
-                   (cons "plugins/kappa/src/lambda.sls" (plugins-test:module-text '((define (who) "kappa's copy of lambda"))))
+                   (cons "plugins/kappa/src/lambda.sls" (plugins-test:module-text 'lambda '((define (who) "kappa's copy of lambda"))))
                    (who-plugin "lambda" "lambda's own")
                    (who-plugin "mu" "mu")
-                   (cons "plugins/mu/tests/lib/lambda-test.sls" (plugins-test:module-text '((define (x) 1))))))])
+                   (cons "plugins/mu/tests/lib/lambda-test.sls" (plugins-test:module-text 'lambda-test '((define (x) 1))))))])
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
                     `((source foreign (git ,(plugins-test:remote-url "foreign")) (commit ,c)) (import (tuna) (kappa)) (import (lambda)) (import (mu)))

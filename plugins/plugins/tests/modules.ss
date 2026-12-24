@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define (lib-file name) (plugins-test:home-path ".config" "tuna" "lib" (string-append name ".sls")))
@@ -104,7 +105,7 @@
   (plugins-test:write-lib-module! '(redefine) '((define (define x) x) (define (g) 1)))
   (let ([c (raised '(import (redefine)))])
     (check (syntax-violation? c))
-    (check-equal? (list (lib-file "redefine") 3 10) (plugins-test:reported-position c))))
+    (check-equal? (list (lib-file "redefine") 4 10) (plugins-test:reported-position c))))
 
 (plugins-test:write-lib-module! '(flags) '((define-syntax define-flag (syntax-rules () [(_ n) (define-public (n) #f)]))))
 (plugins-test:write-lib-module! '(macros)
@@ -192,7 +193,7 @@
   (plugins-test:write-lib-module! '(nodefiner) '((define (d) 1) (define-property d definer #t)))
   (let ([c (raised '(import (nodefiner)))])
     (check (syntax-violation? c))
-    (check-equal? (list (lib-file "nodefiner") 3 20) (plugins-test:reported-position c))))
+    (check-equal? (list (lib-file "nodefiner") 4 20) (plugins-test:reported-position c))))
 
 (test "a definition after an expression is refused, naming the module's file, whether the module is imported or compiled for an importer"
   (plugins-test:write-lib-module! '(late) '((display "") (define (f) 1)))
@@ -339,7 +340,20 @@
                                     (plugins-test:start-scenario home '((import (tuna) (test-runner))) '((plugins:module-source '(test-runner))))])
                         (check-equal? 0 status)
                         result))])
-    (plugins-test:write-file! replacement "#!tuna\n(define (x) 1)\n")
+    (plugins-test:write-file! replacement "#!tuna\n(plugin test-runner)\n(define (x) 1)\n")
     (check-equal? '(user) (source-of))
     (delete-file replacement)
     (check-equal? '(tuna) (source-of))))
+
+(define (object-size name)
+  (plugins-test:at-repl `(import (,name)))
+  (let ([objects (cdr (assoc (path-parent (lib-file "any")) (library-directories)))])
+    (call-with-port (open-file-input-port (format "~a/~a.so" objects name)) port-length)))
+
+(test "a module that assigns its private state has an object about as large as one that does not"
+  (define (module name body) (plugins-test:write-lib-module! (list name) `((define %a 1) (define (f) ,@body))))
+  (module 'unassigned '(%a))
+  (module 'assigned '((set! %a 2) %a))
+  ;; Tuna keeps no object of a file written in the tick the compile began.
+  (plugins-test:next-file-tick)
+  (check (< (object-size 'assigned) (* 5/4 (object-size 'unassigned)))))

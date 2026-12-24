@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner)
         (owners greet) (owners spell) (owners display) (owners theme)
         (rename (only (chezscheme) fork-thread) (fork-thread chez:fork-thread)))

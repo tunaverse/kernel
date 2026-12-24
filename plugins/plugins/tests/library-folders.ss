@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins) (plugins-test) (plugins files) (plugins process))
 
 (define beside (path-parent (normal-path (car (command-line)))))
@@ -6,7 +7,7 @@
   (let ([n (string-length suffix)] [m (string-length s)])
     (and (<= n m) (string=? suffix (substring s (- m n) m)))))
 
-(define (module . forms) (plugins-test:module-text forms))
+(define (module name . forms) (plugins-test:module-text name forms))
 (define (write-tree! folder . files)
   (for-each (lambda (file) (plugins-test:write-file! (string-append folder "/" (car file)) (cdr file))) files)
   folder)
@@ -43,16 +44,16 @@
   (plugins-test:commit! "distant"
     (list (plugins-test:plugin-file "gamma" '((import (sums))))
           (cons "plugins/gamma/tuna.manifest" (plugins-test:forms-text (list sums-line)))
-          (cons "plugins/gamma/tests/lib/gamma-test.sls" (module '(define x 1)))
+          (cons "plugins/gamma/tests/lib/gamma-test.sls" (module 'gamma-test '(define x 1)))
           (plugins-test:plugin-file "alpha" '((define x 'distant))))))
 (define distant-url (plugins-test:remote-url "distant"))
 (define distant-source `(source distant (git ,distant-url) (commit ,distant)))
 
 (define checkout
   (tree "checkout"
-    (cons "plugins/alpha/src/alpha.sls" (module '(import (gamma))))
-    (cons "plugins/alpha/tests/lib/alpha-test.sls" (module '(define x 1)))
-    (cons "plugins/beta/src/beta.sls" (module '(define x 1)))))
+    (cons "plugins/alpha/src/alpha.sls" (module 'alpha '(import (gamma))))
+    (cons "plugins/alpha/tests/lib/alpha-test.sls" (module 'alpha-test '(define x 1)))
+    (cons "plugins/beta/src/beta.sls" (module 'beta '(define x 1)))))
 
 ;; Copied from the run's store, so nothing is fetched from outside.
 (define home
@@ -73,7 +74,7 @@
     (check-in-order (car running) listed)))
 
 (test "a folder's plugins win over a source, and over a use-plugin line naming a commit or another folder"
-  (let ([elsewhere (tree "elsewhere" (cons "src/alpha.sls" (module '(define x 1))))])
+  (let ([elsewhere (tree "elsewhere" (cons "src/alpha.sls" (module 'alpha '(define x 1))))])
     (for-each
       (lambda (line)
         (plugins-test:write-scenario-init! home `(,distant-source (import (tuna)) ,line))
@@ -86,10 +87,10 @@
 
 (test "start in the folder replaces the program's, with its tests, and the folder's own tests/lib comes last"
   (let ([folder (tree "whole"
-                  (cons "plugins/start/src/start.sls" (module '(define x 1)))
-                  (cons "plugins/start/tests/lib/start-test.sls" (module '(define x 1)))
-                  (cons "plugins/zeta/src/zeta.sls" (module '(define x 1)))
-                  (cons "tests/lib/own.sls" (module '(define x 1))))])
+                  (cons "plugins/start/src/start.sls" (module 'start '(define x 1)))
+                  (cons "plugins/start/tests/lib/start-test.sls" (module 'start-test '(define x 1)))
+                  (cons "plugins/zeta/src/zeta.sls" (module 'zeta '(define x 1)))
+                  (cons "tests/lib/own.sls" (module 'own '(define x 1))))])
     (plugins-test:write-scenario-init! home '((import (tuna))))
     (let ([listed (listed folder home)])
       (check-in-order
@@ -100,13 +101,13 @@
       (check-equal? '() (filter (lambda (path) (string-prefix? (string-append beside "/plugins/start/") path)) listed)))))
 
 (test "a single plugin's folder, whatever its name, prints it with a local plugin of the configuration in its place"
-  (let ([folder (tree "my-fork-of-eta" (cons "src/eta.sls" (module '(import (theta)))))]
-        [theta (tree "theta" (cons "src/theta.sls" (module '(define x 1))))])
+  (let ([folder (tree "my-fork-of-eta" (cons "src/eta.sls" (module 'eta '(import (theta)))))]
+        [theta (tree "theta" (cons "src/theta.sls" (module 'theta '(define x 1))))])
     (plugins-test:write-scenario-init! home `((import (tuna)) (use-plugin theta (local ,theta))))
     (check-in-order (list (string-append theta "/src") (string-append folder "/src")) (listed folder home))))
 
 (test "--config=FILE gives the configuration read, and its folder prints what it reaches"
-  (let* ([folder (tree "other-configuration" (cons "lib/mine.sls" (module '(import (beta)))))]
+  (let* ([folder (tree "other-configuration" (cons "lib/mine.sls" (module 'mine '(import (beta)))))]
          [file (string-append folder "/work.ss")])
     (plugins-test:write-file! file (plugins-test:forms-text `((source checkout (local ,checkout)) (import (tuna) (mine)))))
     (let ([listed (listed folder home (string-append "--config=" file))])
@@ -127,10 +128,10 @@
          [bin (plugins-test:logging-git (plugins-test:home-path "read-git"))]
          [clone (string-append (store home) "/repositories/file" (substring distant-url 7 (string-length distant-url)) ".git")]
          [folder (tree "unbuilt"
-                   (cons "plugins/iota/src/iota.sls" (module '(import (gamma)) (writes-when-run "body")))
+                   (cons "plugins/iota/src/iota.sls" (module 'iota '(import (gamma)) (writes-when-run "body")))
                    (cons "plugins/iota/build.ss" (plugins-test:forms-text (list (writes-when-run "build"))))
                    (cons "plugins/iota/tuna.manifest" (plugins-test:forms-text (list sums-line)))
-                   (cons "plugins/kappa/src/kappa.sls" (module '(define x 1)))
+                   (cons "plugins/kappa/src/kappa.sls" (module 'kappa '(define x 1)))
                    (cons "plugins/kappa/tuna.manifest" "(library"))]
          [kept (lambda ()
                  (map (lambda (file) (cons file (call-with-port (open-file-input-port file) get-bytevector-all)))
@@ -160,6 +161,9 @@
                 "plugin gamma is not installed; tuna --install installs it"
                 (format "~a at ~a is not installed; tuna --install installs it" (plugins-test:remote-url "chez-sums") sums)
                 (format "~a/plugins/kappa/tuna.manifest cannot be read" folder)))))))
+
+(test "with no folder, the folders are the kernel's source and those this Tuna searches"
+  (check-equal? (cons (string-append beside "/source") (map car (library-directories))) (plugins:library-folders)))
 
 (test "a Tuna that has read a configuration lists no folders"
   (check (plugins-test:contains? (plugins-test:raised-message (lambda () (plugins:library-folders checkout))) "has read a configuration")))

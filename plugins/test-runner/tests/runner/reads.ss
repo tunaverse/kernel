@@ -1,3 +1,4 @@
+#!tuna
 (import (test))
 
 (test "a second file run on one home finds what the first left"

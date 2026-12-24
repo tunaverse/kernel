@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins) (plugins-test))
 
 ;; Each try asks for a second cancel while the first is reported, after a

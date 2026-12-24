@@ -11,7 +11,7 @@
     runs-on?
     choose-library-line
     describe-requester)
-  (import (chezscheme) (only (plugins installs) install-id? commits-equal?) (only (plugins system) known-systems))
+  (import (chezscheme) (only (plugins lines) install-id?) (only (plugins installs) commits-equal?) (only (plugins system) known-systems))
 
   (define (string-clause? c)
     (and (fx= (length c) 2) (memq (car c) '(git commit local)) (string? (cadr c))))

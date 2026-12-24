@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins-test) (plugins process)
         (only (process) open-pty pty-input-port pty-close! spawn-process process-options process-wait process-signal!))
 
@@ -31,7 +32,7 @@
           (list (cons "tuna.manifest"
                       (plugins-test:forms-text
                         `((library ,(string->symbol name) (git ,(plugins-test:remote-url name)) (commit ,commit)))))
-                (cons (format "src/~a-user.sls" name) (plugins-test:module-text '((define (who) "user"))))))
+                (cons (format "src/~a-user.sls" name) (plugins-test:module-text (string->symbol (format "~a-user" name)) '((define (who) "user"))))))
         (values commit pinned)))))
 
 (define (scenario-using! name)
@@ -152,7 +153,7 @@
                 (read-until-drawn (string-append text (utf8->string bytes))))))))))
 
 (define (plugin-repository! name forms)
-  (plugins-test:commit! name (list (cons (format "src/~a.sls" name) (plugins-test:module-text forms)))))
+  (plugins-test:commit! name (list (cons (format "src/~a.sls" name) (plugins-test:module-text name forms)))))
 
 (define (installed-scenario! name)
   (plugin-repository! name '((define (who) "first")))

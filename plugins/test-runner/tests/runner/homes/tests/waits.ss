@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner))
 
 (test "the other file's home is deleted while this file still runs"

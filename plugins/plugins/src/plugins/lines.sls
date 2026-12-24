@@ -1,5 +1,7 @@
 (library (plugins lines)
   (export
+    install-id?
+    lines-expand?
     source-line?
     plugin-line?
     line-name
@@ -18,7 +20,18 @@
     text-with-pin
     text-commented-out
     text-with-new-line)
-  (import (chezscheme) (only (plugins installs) install-id?))
+  (import (chezscheme))
+
+  (define (install-id? x)
+    (and (symbol? x)
+         (let ([s (symbol->string x)])
+           (and (fx> (string-length s) 0)
+                (not (char=? (string-ref s 0) #\.))
+                (not (memv #\/ (string->list s)))))))
+
+  ;; Tuna takes a top-level line as data, so a line its expander meets is
+  ;; malformed or inside another form, where its clauses would be ignored.
+  (define lines-expand? (make-parameter #t))
 
   (define (string-clause? c keys)
     (and (list? c) (fx= (length c) 2) (memq (car c) keys) (string? (cadr c))))
@@ -79,20 +92,11 @@
     (sealed #t)
     (fields start end datum annotation))
 
-  (define (top-level-spans text path)
-    (let ([p (open-string-input-port text)]
-          [sfd (make-source-file-descriptor path (open-bytevector-input-port (string->utf8 text)))])
-      (let loop ([position 0] [spans '()])
-        (let-values ([(form end) (guard (c [(lexical-violation? c) (values (eof-object) position)])
-                                   (get-datum/annotations p sfd position))])
-          (cond
-            [(eof-object? form) (reverse spans)]
-            [(annotation? form)
-             (let ([source (annotation-source form)])
-               (loop end (cons (make-span (source-object-bfp source) (source-object-efp source)
-                                 (annotation-stripped form) form)
-                               spans)))]
-            [else (loop end spans)])))))
+  (define (top-level-spans forms)
+    (map (lambda (form)
+           (let ([source (annotation-source form)])
+             (make-span (source-object-bfp source) (source-object-efp source) (annotation-stripped form) form)))
+         (filter annotation? forms)))
 
   (define (line-span kind name spans)
     (find (lambda (s)
@@ -155,10 +159,12 @@
                               spans))]
            [last-of (exists (lambda (kind) (let ([found (of-kind kind)]) (and (pair? found) (car (last-pair found)))))
                             kinds)]
-           [import (find (lambda (s)
-                           (let ([d (span-datum s)])
-                             (and (list? d) (pair? d) (eq? (car d) 'import) (member '(tuna) (cdr d)))))
-                         spans)]
+           [import (exists (lambda (name)
+                             (find (lambda (s)
+                                     (let ([d (span-datum s)])
+                                       (and (list? d) (pair? d) (eq? (car d) 'import) (member name (cdr d)))))
+                                   spans))
+                           '((tuna) (plugins use-plugin)))]
            [at (cond [last-of (span-end last-of)] [import (span-end import)] [else #f])])
       (if at
           (text-with text at at (format "\n~s" line))

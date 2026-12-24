@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (plugins-test:write-lib-module! '(boom) '((define (x) 1) (error 'boom "failed")))
@@ -84,3 +85,23 @@
   (check-equal? '()
     (test-runner:reports-during (lambda () (plugins-test:as-configuration '(plugins:load-configuration!)))))
   (check-equal? 2 (plugins-test:at-repl 'generation)))
+
+(test "a misspelled import below a loaded module, the manager included, is reported with its name and line, and costs only itself"
+  (let* ([home (plugins-test:scenario "misspelled")]
+         [folder (plugins-test:scenario-file home "src" "counter")])
+    (plugins-test:write-module! (string-append folder "/src") '(counter)
+      '((define %count (box 0)) (define (next!) (set-box! %count (+ 1 (unbox %count))) (unbox %count))))
+    (plugins-test:write-module! (plugins-test:scenario-file home ".config" "tuna" "lib") '(later) '((define x 'loaded)))
+    (let-values ([(status result errors)
+                  (plugins-test:start-scenario home
+                    `((import (plugins nosuch))
+                      (import (tuna) (plugins))
+                      (use-plugin counter (local ,folder) (config (counter:next!)))
+                      (import (counter nosuch))
+                      (import (counter counter))
+                      (import (later)))
+                    '((counter:next!) later:x (plugins:configuration-file)))])
+      (check-equal? (list 2 'loaded (plugins-test:scenario-init home)) result)
+      (for-each (lambda (text) (check (plugins-test:contains? errors text)))
+        '("(import (plugins nosuch)) at line 1," "(import (counter nosuch)) at line 4," "(import (counter counter)) at line 5,"))
+      (check-equal? 3 (length (filter (lambda (c) (char=? c #\!)) (string->list errors)))))))

@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (exit log))
 
 (on-exit (lambda () (exit/log:note! "exit action")))

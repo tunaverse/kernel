@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (start-test))
 
 (test "an ordinary start does not load test-runner"

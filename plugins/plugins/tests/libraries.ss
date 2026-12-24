@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define adder-commits (plugins-test/remotes:commits "chez-adder"))

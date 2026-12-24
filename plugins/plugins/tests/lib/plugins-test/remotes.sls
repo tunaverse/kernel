@@ -1,4 +1,5 @@
 #!tuna
+(plugin (plugins-test remotes))
 (import (plugins-test))
 
 (define %made '())
@@ -13,7 +14,7 @@
 
 (define (url name) (commits name) (plugins-test:remote-url name))
 
-(define (main name forms) (list (cons (format "src/~a.sls" name) (plugins-test:module-text forms))))
+(define (main name forms) (list (cons (format "src/~a.sls" name) (plugins-test:module-text name forms))))
 
 (define (%make! name)
   (case name
@@ -24,7 +25,7 @@
        (plugins-test:git! (plugins-test:remote-folder name) "checkout" "-q" "main")
        (list main-commit dev-commit))]
     [("empty")
-     (list (plugins-test:commit! name (list (cons "src/other.sls" (plugins-test:module-text '((define (where) "not the main module")))))))]
+     (list (plugins-test:commit! name (list (cons "src/other.sls" (plugins-test:module-text 'other '((define (where) "not the main module")))))))]
     [("flaky")
      (plugins-test:commits! name
        (list (main "flaky" '((define (version) 1)))

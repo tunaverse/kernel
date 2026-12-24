@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins) (plugins-test))
 
 (define library-commit
@@ -11,7 +12,7 @@
               (plugins-test:forms-text
                 `((library chez-compiled (git ,(plugins-test:remote-url "chez-compiled")) (commit ,library-commit)
                     (library-directories ("src" . "build/obj/src")) (build "make" "compiled")))))
-        (cons "src/uses-compiled.sls" (plugins-test:module-text '((import (compiled)) (define (name) (compiled)))))))
+        (cons "src/uses-compiled.sls" (plugins-test:module-text 'uses-compiled '((import (compiled)) (define (name) (compiled)))))))
 
 (define forms `((import (tuna)) (use-plugin uses-compiled (git ,(plugins-test:remote-url "uses-compiled"))) (uses-compiled:name)))
 

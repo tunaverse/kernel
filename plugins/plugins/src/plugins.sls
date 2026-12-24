@@ -1,7 +1,9 @@
 #!tuna
+(plugin plugins)
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
-        (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps) (plugins objects)
-        (only (lang language) call-with-library-lock) (only (ansi) tty?))
+        (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps) (plugins objects) (plugins use-plugin)
+        (only (lang language) call-with-library-lock lang-file?) (only (ansi) tty?)
+        (plugins scripts) (only (plugins plugin-forms) eval-plugin-form compile-plugin-form call-placing-errors) (only (tuna modules) made-plugin?) (rename (only (chezscheme) load) (load chez:load)))
 
 (define %kernel-module-file module-file)
 
@@ -15,7 +17,7 @@
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
                   store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin
-                  list-folders! stop-telling-of-compiles!)
+                  list-folders! running-folders stop-telling-of-compiles! form-imports forget-origin!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -205,10 +207,14 @@
     (if (file-exists? configuration-file*) (read-text-file configuration-file*) ""))
 
   ;; A read error ends the configuration where it stands, as when it runs.
-  (define (text-forms text)
-    (let ([p (open-string-input-port text)])
+  (define (text-forms text) (map stripped (annotated-text-forms text configuration-file*)))
+
+  (define (stripped form) (if (annotation? form) (annotation-stripped form) form))
+
+  (define (annotated-text-forms text path)
+    (let ([next (form-reader text path)])
       (let loop ([forms '()])
-        (let ([form (guard (c [(lexical-violation? c) (eof-object)]) (read p))])
+        (let ([form (guard (c [(lexical-violation? c) (eof-object)]) (next))])
           (if (eof-object? form)
               (reverse forms)
               (loop (cons form forms)))))))
@@ -229,6 +235,7 @@
   ;; configuration reaches is installed, and every library chosen, before
   ;; its first form.
   (define configuration-forms '())
+  (define configuration-plugin-forms '())
   (define configuration-sources '())
   (define configuration-lines '())
   (define configuration-library-lines '())
@@ -278,18 +285,8 @@
                       (condition (make-syntax-violation form #f) (make-who-condition 'library)
                         (make-message-condition
                           "expected an id and clauses (git url) with (commit hex), (local folder), (library-directories root ...) or (build program argument ...)"))]
-                     [(and (source-shaped? form) (not (source-line? form)))
-                      (condition (make-syntax-violation form #f) (make-who-condition 'source)
-                        (make-message-condition
-                          "expected a name and (git url) with (branch name), (commit hex) and (pin), or (local folder)"))]
                      [else #f])])
       (when failure (raise failure))))
-
-  ;; Chez binds no source, so only a form shaped like a source line is
-  ;; taken for one.
-  (define (source-shaped? form)
-    (and (pair? form) (eq? (car form) 'source) (list? form) (fx>= (length form) 3) (symbol? (cadr form))
-         (pair? (caddr form)) (memq (car (caddr form)) '(git local))))
 
   ;;; Sources and origins
 
@@ -411,6 +408,10 @@
                           (errorf 'use-plugin "~a has no folder ~a at ~a" url dir commit))])
            (make-origin name 'git url dir commit tree #f (store-plugin-folder name tree)))])))
 
+  ;; The form that makes the plugin may not have run yet.
+  (define (made-by-configuration? id)
+    (member (list id) (map (lambda (form) (plugin-form-name (stripped form))) configuration-plugin-forms)))
+
   (define (find-origin name)
     (let ([line (plugin-line name)])
       (cond
@@ -426,7 +427,7 @@
         [(and line (line-clause line 'commit) (exists (lambda (s) (source-origin name s line commit-after-fetch)) (all-sources)))]
         [(shipped-folder name)
          => (lambda (folder) (make-origin name 'shipped #f #f #f #f #f folder))]
-        [line (errorf 'use-plugin "no source holds ~a" name)]
+        [(and line (not (made-by-configuration? name))) (errorf 'use-plugin "no source holds ~a" name)]
         [else #f])))
 
   ;;; Installing what the walk reaches
@@ -534,6 +535,7 @@
   (define (plugin-origin! name why)
     (let ([known (hashtable-ref origins name #f)])
       (cond
+        [(made-plugin? (list name)) #f]
         [(origin? known) known]
         [(pair? known) #f]
         [(skipped-plugin? known) #f]
@@ -752,7 +754,7 @@
   (define (reach-file name why)
     (let ([part (car name)])
       (cond
-        [(memq part chez-parts) #f]
+        [(or (memq part chez-parts) (made-plugin? name)) #f]
         [(module-file lib-root name)]
         [(memq part fixed-ids) (when (plugin-line part) (plugin-origin! part why)) #f]
         [(plugin-origin! part why) => (lambda (o) (module-file (origin-root o) name))]
@@ -783,11 +785,13 @@
       (call-with-input-file file
         (lambda (p)
           (if (equal? (get-line p) "#!tuna")
-              (let loop ([imports '()])
-                (let ([form (read p)])
-                  (if (and (pair? form) (eq? (car form) 'import))
-                      (loop (append imports (filter values (map import-spec-library (cdr form)))))
-                      imports)))
+              (if (plugin-heading? (read p))
+                  (let loop ([imports '()])
+                    (let ([form (read p)])
+                      (if (and (pair? form) (eq? (car form) 'import))
+                          (loop (append imports (filter values (map import-spec-library (cdr form)))))
+                          imports)))
+                  '())
               (call-with-input-file file
                 (lambda (p)
                 (let skip ()
@@ -1155,6 +1159,7 @@
     (cond
       [(and (pair? form) (eq? (car form) 'import) (list? form)) (filter values (map import-spec-library (cdr form)))]
       [(and (pair? form) (eq? (car form) 'begin) (list? form)) (apply append (map form-imports (cdr form)))]
+      [(plugin-form? form) (apply append (map form-imports (cddr form)))]
       [(plugin-line? form)
        (cons (list (line-name form))
              (let ([config (line-config form)])
@@ -1164,8 +1169,9 @@
       [else '()]))
 
   (define (read-configuration! extra-names file-imports)
-    (let ([forms (text-forms (configuration-text))])
+    (let* ([text (configuration-text)] [forms (text-forms text)])
       (set! configuration-forms forms)
+      (set! configuration-plugin-forms (plugin-forms-of text))
       (set! configuration-sources (first-lines forms source-line? line-name 'source))
       (set! configuration-lines (first-lines forms plugin-line? line-name 'use-plugin))
       (set! configuration-library-lines (first-lines forms library-line? library-line-id 'library))
@@ -1216,7 +1222,7 @@
           (lambda (text)
             (fold-left
               (lambda (text edit)
-                (let ([span (line-span (car edit) (cadr edit) (top-level-spans text configuration-file*))])
+                (let ([span (line-span (car edit) (cadr edit) (top-level-spans (annotated-text-forms text configuration-file*)))])
                   (if (and span (not (line-clause (span-datum span) 'commit)))
                       (text-with-clause text span 'commit (caddr edit))
                       text)))
@@ -1383,7 +1389,7 @@
                               line)])
             (edit-configuration!
               (lambda (text)
-                (text-with-new-line text (top-level-spans text configuration-file*) written '(plugin source))))
+                (text-with-new-line text (top-level-spans (annotated-text-forms text configuration-file*)) written '(plugin source))))
             (set! configuration-lines (append previous (list written)))))))
     (load-module! (list (line-name line))))
 
@@ -1393,7 +1399,7 @@
       (assertion-violation 'remove-plugin! "the configuration has no line for the plugin" id))
     (edit-configuration!
       (lambda (text)
-        (let ([span (line-span 'plugin id (top-level-spans text configuration-file*))])
+        (let ([span (line-span 'plugin id (top-level-spans (annotated-text-forms text configuration-file*)))])
           (if span (text-commented-out text span) text))))
     (set! configuration-lines (remp (lambda (line) (eq? (line-name line) id)) configuration-lines)))
 
@@ -1513,7 +1519,7 @@
   (define (apply-edits text edits)
     (fold-left
       (lambda (text edit)
-        (let* ([kind (car edit)] [name (cadr edit)] [spans (top-level-spans text configuration-file*)]
+        (let* ([kind (car edit)] [name (cadr edit)] [spans (top-level-spans (annotated-text-forms text configuration-file*))]
                [span (line-span kind name spans)])
           (case (caddr edit)
             [(commit)
@@ -1523,7 +1529,7 @@
                [else text])]
             [(pin)
              (let ([text (if span text (text-with-new-line text spans `(use-plugin ,name) '(plugin source)))])
-               (text-with-pin text (line-span kind name (top-level-spans text configuration-file*))))]
+               (text-with-pin text (line-span kind name (top-level-spans (annotated-text-forms text configuration-file*)))))]
             [else text])))
       text (reverse edits)))
 
@@ -1666,29 +1672,60 @@
   ;; or a process; it shares the store and keeps a compiled folder of its
   ;; own. lib/ is linked beside the copy, so its imports find the user's
   ;; modules.
-  (define (check-plan! p)
-    (run-check! p
-      (lambda (arguments)
-        (let-values ([(status output errors) (run-program-apart "env" arguments)])
-          (values status (string-append output (report-lines errors)))))))
+  (define (check-plan! p) (run-check! p check-quietly))
+
+  (define (check-quietly arguments)
+    (let-values ([(status output errors) (run-program-apart "env" arguments)])
+      (values status (string-append output (report-lines errors)))))
 
   (define (check-plan-showing-steps! p)
     (run-check! p (lambda (arguments) (run-program-showing-errors "env" arguments))))
 
+  ;; An install runs nothing, so it cannot see a plugin that a script or a
+  ;; macro of the configuration makes, and fails where such a one is
+  ;; imported. What fails the same way for the configuration as it stands
+  ;; is no reason against the update.
   (define (run-check! p run)
-    (let* ([folder (check-folder)] [copy (string-append folder "/init.ss")] [lib (string-append folder "/lib")])
+    (let-values ([(failures died) (check-failures (update-plan-new-text p) run)])
+      (when died
+        (errorf 'plugins:check "the check of the new configuration ended early, with status ~a~{; ~a~}" died failures))
+      (unless (null? failures)
+        (let*-values ([(present died) (check-failures (update-plan-text p) check-quietly)]
+                      [(subjects) (map failure-subject present)]
+                      [(caused) (remp (lambda (failure) (member (failure-subject failure) subjects)) failures)])
+          (unless (null? caused)
+            (errorf 'plugins:check
+              "the new configuration does not compile: ~{~a~^; ~}~@[; the check of the present one ended early, with status ~a, so it may fail the same way~]"
+              caused died))))))
+
+  (define (failure-subject failure)
+    (let ([n (string-length failure)])
+      (let loop ([i 0])
+        (cond
+          [(fx= i n) failure]
+          [(exists (lambda (phrase) (string-prefix? phrase (substring failure i n))) '(" does not compile: " " cannot be installed: "))
+           (substring failure 0 i)]
+          [else (loop (fx+ i 1))]))))
+
+  ;; What failed, and the status of a check that ended before it was done.
+  ;; Code that a module runs as it compiles can end the process with any
+  ;; status, so only the file an install writes last tells.
+  (define (check-failures text run)
+    (let* ([folder (check-folder)] [copy (string-append folder "/init.ss")] [lib (string-append folder "/lib")]
+           [done (string-append folder "/done")])
       (make-folders! folder)
-      (write-file-atomically! copy (update-plan-new-text p))
+      (delete-file done #f)
+      (write-file-atomically! copy text)
       (unless (file-exists? lib #f)
         (when (file-directory? lib-root)
           (let-values ([(status output) (run-program "ln" (list "-s" lib-root lib))]) (void))))
       (let-values ([(status output)
                     (call-off-main
                       (lambda ()
-                        (run (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root)
+                        (run (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root) (string-append "TUNA_INSTALL_DONE=" done)
                                    program "--install" (string-append "--config=" copy)))))])
-        (unless (eqv? status 0)
-          (errorf 'plugins:check "the new configuration does not compile: ~a" (failure-lines output))))))
+        (let ([died (and (not (file-exists? done)) status)])
+          (values (if (eqv? status 0) '() (lines-of output)) died)))))
 
   ;; A check's standard error holds its steps too; Tuna's reports, which
   ;; start with "! ", are what name a failure there.
@@ -1699,12 +1736,13 @@
             (apply string-append (reverse kept))
             (loop p (if (string-prefix? "! " line) (cons (string-append line "\n") kept) kept))))))
 
-  (define (failure-lines output)
-    (let loop ([p (open-string-input-port output)] [kept '()])
+  (define (lines-of output)
+    (let loop ([p (open-string-input-port output)])
       (let ([line (get-line p)])
-        (if (eof-object? line)
-            (if (null? kept) output (fold-left (lambda (a b) (string-append b "; " a)) (car kept) (cdr kept)))
-            (loop p (if (string=? line "") kept (cons line kept)))))))
+        (cond
+          [(eof-object? line) '()]
+          [(string=? line "") (loop p)]
+          [else (cons line (loop p))]))))
 
   (define (apply-plan! p)
     (edit-configuration!
@@ -1744,8 +1782,9 @@
       ;; Other plugins' tests may import those of start and plugins, which
       ;; no plugin's own modules reach.
       (read-configuration! (append (map (lambda (plugin) (list (car plugin))) plugins) '((start-test) (plugins-test))) '())
-      (append (list (string-append (path-parent program) "/source")) (map car (library-directories))
-        (if (file-directory? tests) (list tests) '()))))
+      (append (running-folders) (if (file-directory? tests) (list tests) '()))))
+
+  (define (running-folders) (cons (string-append (path-parent program) "/source") (map car (library-directories))))
 
   ;;; tuna --install
 
@@ -1773,9 +1812,21 @@
                   [(pair? x) (loop (cdr x) (scan (car x) acc))]
                   [else acc]))]))
     (guard (c [(not (cancelled? c)) '()])
-      (let* ([text (read-text-file file)]
-             [body (if (string-prefix? "#!tuna\n" text) (substring text 7 (string-length text)) text)])
-        (fold-left (lambda (acc form) (scan form acc)) '() (text-forms body)))))
+      (fold-left (lambda (acc form) (scan form acc)) '() (text-forms (read-text-file file)))))
+
+  ;; A plugin the configuration makes with a form has no file to compile, and
+  ;; an install runs no form, so what imports it would not compile either.
+  (define (plugin-forms-of text)
+    (define (parts form) (if (annotation? form) (annotation-expression form) form))
+    (define (forms-in form)
+      (let ([datum (stripped form)])
+        (cond
+          [(plugin-form? datum) (list form)]
+          [(and (pair? datum) (eq? (car datum) 'begin) (list? datum)) (apply append (map forms-in (cdr (parts form))))]
+          [(and (plugin-line? datum) (line-config datum))
+           (apply append (map forms-in (cdr (parts (car (last-pair (parts form)))))))]
+          [else '()])))
+    (apply append (map forms-in (annotated-text-forms text configuration-file*))))
 
   ;; Every name the configuration imports is compiled, file or no file,
   ;; so an import nothing provides fails here as it would at start. A test
@@ -1816,6 +1867,15 @@
                                    (if test-run? (test-library-names) '()))))])
           (call-with-phase "Compiling" "Compiled" (count-text (length modules) "module" "modules")
             (lambda ()
+              (for-each
+                (lambda (form)
+                  (let ([names (form-imports (stripped form))])
+                    (unless (exists (lambda (name) (or (reach-failure name) (skip-cause name))) names)
+                      (guard (c [(not (cancelled? c))
+                                 (set! failed (+ failed 1))
+                                 (install-line! (format "plugin ~s does not compile: ~a" (plugin-form-name (stripped form)) (failure-text c)))])
+                        (compile-plugin-form form)))))
+                configuration-plugin-forms)
               (let loop ([names modules] [done 0])
                 (unless (null? names)
                   (let ([name (car names)])
@@ -1833,6 +1893,7 @@
             (count-text (length (located-libraries)) "library" "libraries")
             (if (= failed 0) "" (format ", ~a failed" failed)))
           (seconds-since start))
+        (let ([done (getenv "TUNA_INSTALL_DONE")]) (when done (write-file-atomically! done "")))
         (= failed 0))))
 
   (define (seconds-since start)
@@ -1869,10 +1930,13 @@
     (assertion-violation 'plugins:reach! "not a list of module names" names))
   (read-configuration! names '()))
 
-(define (library-folders folder)
-  (unless (string? folder) (assertion-violation 'plugins:library-folders "not a string" folder))
-  (when %configuration (assertion-violation 'plugins:library-folders "this Tuna has read a configuration"))
-  (list-folders! (normal-path folder)))
+(define library-folders
+  (case-lambda
+    [() (running-folders)]
+    [(folder)
+     (unless (string? folder) (assertion-violation 'plugins:library-folders "not a string" folder))
+     (when %configuration (assertion-violation 'plugins:library-folders "this Tuna has read a configuration"))
+     (list-folders! (normal-path folder))]))
 
 (define (install-all! files)
   (unless (and (list? files) (for-all string? files))
@@ -2044,35 +2108,35 @@
 ;; A library built into Chez, such as (scheme), wins over a file of the
 ;; same name.
 (define (%tuna-module? name)
-  (let ([source (module-file-of name)])
-    (and source (tuna-file? source)
-         (not (and (member name (library-list)) (not (library-object-filename name)))))))
+  (or (made-plugin? name)
+      (let ([source (module-file-of name)])
+        (and source (tuna-file? source)
+             (not (and (member name (library-list)) (not (library-object-filename name))))))))
 
 ;; Imports are read from source, so a form that would load a plugin that
 ;; cannot be installed fails before anything loads, naming the plugin and
 ;; why.
+(define (%reach-imports! names)
+  (reach-names! names 'repl)
+  (for-each (lambda (name) (let ([failure (reach-failure name)]) (when failure (raise failure)))) names)
+  (for-each (lambda (name) (let ([text (skip-text name)]) (when text (raise (skip-condition 'import text))))) names))
+
 (define (%evaluate form)
   (let ([names (%top-level-imports form)])
-    (reach-names! names 'repl)
-    (for-each (lambda (name) (let ([failure (reach-failure name)]) (when failure (raise failure)))) names)
-    (for-each (lambda (name) (let ([text (skip-text name)]) (when text (raise (skip-condition 'import text))))) names)
+    (%reach-imports! names)
     (for-each load-module! (filter %tuna-module? names))
     (parameterize ([generate-inspector-information #f])
-      (eval form (interaction-environment)))))
+      (call-placing-errors (lambda () (eval form (interaction-environment)))))))
+
+;; What an import of the name found before the form made the plugin is
+;; forgotten.
+(define (%evaluate-plugin form)
+  (let ([datum (%unwrap form)])
+    (%reach-imports! (form-imports datum))
+    (eval-plugin-form form)
+    (forget-origin! (car (plugin-form-name datum)))))
 
 (define %configuration #f)
-
-;; A line is data that eval-form reads from a top-level form, so a line
-;; the expander meets is a mistake to name.
-(define-values ()
-  (begin
-    (eval '(define-syntax use-plugin
-             (lambda (x)
-               (syntax-violation 'use-plugin
-                 "expected a name and clauses (git url) with (dir path), (branch name), (commit hex) and (pin), (local folder) with (dir path), or (source name), (commit hex) and (pin), then (config form ...) only in a top-level line"
-                 x)))
-          (interaction-environment))
-    (values)))
 
 (define (eval-form form)
   (let* ([datum (%unwrap form)]
@@ -2096,7 +2160,9 @@
             (let ([config (assq 'config (cddr datum))])
               (when config
                 (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
-                          (cdr (%parts (car (last-pair (%parts form))))))))]))]
+                          (cdr (%parts (car (last-pair (%parts form))))))))
+            (void)]))]
+      [(plugin-form? datum) (%evaluate-plugin form)]
       [else (%evaluate form)])))
 
 (define (%eval-config-form form)
@@ -2139,21 +2205,33 @@
                (k (after-report))]))
           thunk)))))
 
-(define (%read-annotated-forms path consume)
-  (let ([sfd (call-with-port (open-file-input-port path) (lambda (p) (make-source-file-descriptor path p)))])
-    (call-with-port (open-input-file path)
-      (lambda (p)
-        (let loop ([position 0])
-          (let-values ([(form end) (get-datum/annotations p sfd position)])
-            (unless (eof-object? form)
-              (consume form)
-              (loop end))))))))
+(define (%for-each-form consume next)
+  (let loop ()
+    (let ([form (next)])
+      (unless (eof-object? form)
+        (consume form)
+        (loop)))))
 
 (define (file-forms path)
   (unless (string? path) (assertion-violation 'plugins:file-forms "not a string" path))
   (let ([forms '()])
-    (%read-annotated-forms path (lambda (form) (set! forms (cons form forms))))
+    (%for-each-form (lambda (form) (set! forms (cons form forms))) (script-reader (read-text-file path) path))
     (reverse forms)))
+
+;; Chez's load, but it reads a file that starts with a language line or
+;; (plugin name), and
+;; each form means what it does at the REPL, a use-plugin line included.
+(define load
+  (case-lambda
+    [(path) (load path eval-form)]
+    [(path evaluate)
+     (with-source-path 'load path
+       (lambda (path)
+         (if (or (lang-file? path)
+                 (guard (c [(or (lexical-violation? c) (i/o-error? c)) #f])
+                   (plugin-heading? (call-with-input-file path read))))
+             (%for-each-form evaluate (script-reader (read-text-file path) path))
+             (chez:load path evaluate))))]))
 
 (define-public (configuration-loaded)
   "Called once the configuration has been evaluated."
@@ -2174,12 +2252,15 @@
           (read-configuration! '() '())
           (let ([file (%configuration-file)])
             (when (file-exists? file)
-              (%read-annotated-forms file
-                (lambda (form) (call-reporting form (lambda () (eval-form form)) void))))))
+              (%for-each-form
+                (lambda (form) (call-reporting form (lambda () (eval-form form)) void))
+                (form-reader (read-text-file file) file)))))
         void)))
   (stop-telling-of-compiles!)
   (configuration-loaded))
 
 (define (repl-owner) '(repl))
+
+(lines-expand? #f)
 
 (on-exit stop-showing-steps!)

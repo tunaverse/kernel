@@ -1,3 +1,4 @@
+#!tuna
 (import (test) (plugins files) (rename (only (chezscheme) fork-thread) (fork-thread chez:fork-thread)))
 
 (define root (getenv "HOME"))

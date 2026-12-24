@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins-test))
 
 (define c1 (plugins-test:commit! "checked" (list (plugins-test:plugin-file "alpha" '((define (who) "a1"))))))

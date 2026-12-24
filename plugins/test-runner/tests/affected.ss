@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (test-runner) (plugins-test))
 
 (define root (plugins-test:remote-folder "affected"))
@@ -6,7 +7,7 @@
   (plugins-test:commit! "affected"
     (list (plugins-test:plugin-file "low" '((define (v) 1)))
           (cons "plugins/low/tests/low.ss" "(import (low))\n")
-          (cons "plugins/low/tests/lib/low-test.sls" (plugins-test:module-text '((define (helper) 1))))
+          (cons "plugins/low/tests/lib/low-test.sls" (plugins-test:module-text 'low-test '((define (helper) 1))))
           (plugins-test:plugin-file "mid" '((import (low)) (define (v) (low:v))))
           (cons "plugins/mid/tests/mid.ss" "(import (mid))\n")
           (plugins-test:plugin-file "top" '((import (mid)) (define (v) (mid:v))))
@@ -65,7 +66,7 @@
 
 (test "an uncommitted change counts, and runs only the tests that reach its plugin"
   (branch! "top-uncommitted" '())
-  (plugins-test:write-file! (string-append root "/plugins/top/src/top.sls") (plugins-test:module-text '((import (mid)) (define (v) 3))))
+  (plugins-test:write-file! (string-append root "/plugins/top/src/top.sls") (plugins-test:module-text 'top '((import (mid)) (define (v) 3))))
   (let-values ([(status output errors) (run-affected "main" every-path)])
     (check-equal? 0 status)
     (check-equal? '("kernel.ss" "launcher.ss" "top.ss") (ran output))))

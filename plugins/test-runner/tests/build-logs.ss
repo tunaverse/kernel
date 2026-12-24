@@ -1,3 +1,4 @@
+#!tuna
 (import (tuna) (test) (plugins-test))
 
 (define library
@@ -10,7 +11,7 @@
   (plugins-test:forms-text
     `((library chez-loud (git ,(plugins-test:remote-url "chez-loud")) (commit ,library)
         (library-directories ("src" . "build/obj/src")) (build "sh" "-c" "echo the-build-said-this; exit 1")))))
-(plugins-test:write-file! (string-append tree "/plugins/loud/src/loud.sls") (plugins-test:module-text '((import (loud)) (define (name) (loud)))))
+(plugins-test:write-file! (string-append tree "/plugins/loud/src/loud.sls") (plugins-test:module-text 'loud '((import (loud)) (define (name) (loud)))))
 (plugins-test:write-file! (string-append tree "/plugins/loud/tests/uses.ss") "(import (loud))\n")
 
 (test "an install that fails prints the log of each build that failed, which goes with the run's folder"

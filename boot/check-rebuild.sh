@@ -8,7 +8,7 @@ dir=$(mktemp -d "${TMPDIR:-/tmp}/tuna-check-rebuild.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 home=$dir/home
 mkdir -p "$home/.config/tuna/lib" "$dir/work"
-printf '#!tuna\n(define (text name) (string-append "Hello, " name "!"))\n' > "$home/.config/tuna/lib/greet.sls"
+printf '#!tuna\n(plugin greet)\n(define (text name) (string-append "Hello, " name "!"))\n' > "$home/.config/tuna/lib/greet.sls"
 printf '(import (tuna) (greet))\n(import (console))\n' > "$home/.config/tuna/init.ss"
 
 run() {
