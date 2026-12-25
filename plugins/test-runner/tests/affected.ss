@@ -39,7 +39,9 @@
 ;; already holds, so the nested run takes that store and need not fetch
 ;; it.
 (define (run-affected base paths)
-  (plugins-test:run-scenario home (cons* "--test" (string-append "--affected=" base) paths) 'shared))
+  ;; --affected runs git, whatever the plugin manager uses.
+  (plugins-test:run-scenario home (cons* "--test" (string-append "--affected=" base) paths) 'shared
+    (list (cons "PATH" (getenv "PATH")))))
 
 (define (ran output)
   (let ([p (open-string-input-port output)])

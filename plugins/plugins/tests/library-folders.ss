@@ -152,8 +152,9 @@
         (check-equal? 0 status)
         (check-equal? before (kept))
         (check-equal? '() (directory-list (plugins-test:home-path "ran")))
-        (check-equal? #f (plugins-test:contains? (plugins-test:read-file (string-append bin "/log")) "fetch"))
-        (check-equal? #f (plugins-test:contains? (plugins-test:read-file (string-append bin "/log")) "clone"))
+        (when plugins-test:program-runs-git?
+          (check-equal? #f (plugins-test:contains? (plugins-test:read-file (string-append bin "/log")) "fetch"))
+          (check-equal? #f (plugins-test:contains? (plugins-test:read-file (string-append bin "/log")) "clone")))
         (check (member (string-append folder "/plugins/iota/src") (folders output)))
         (for-each (lambda (text) (check (plugins-test:contains? errors (string-append "left out: " text "\n"))))
           (list "file:///nowhere is not installed; tuna --install installs it"

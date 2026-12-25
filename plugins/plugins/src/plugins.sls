@@ -2,6 +2,7 @@
 (plugin plugins)
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
         (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps) (plugins objects) (plugins use-plugin)
+        (plugins git-operations) (plugins git-program)
         (only (lang language) call-with-library-lock lang-file?) (only (ansi) tty?)
         (plugins scripts) (only (plugins plugin-forms) eval-plugin-form compile-plugin-form call-placing-errors) (only (tuna modules) made-plugin?) (rename (only (chezscheme) load) (load chez:load)))
 
@@ -9,6 +10,7 @@
 
 (module %manager (start-plugins! read-configuration! configuration-line read-repl-form! raise-line-failure
                   reach-names! reach-failure configuration-file module-file-of module-plugin-source
+                  report-library-failures! forget-told-libraries! line-told?
                   install-plugin! remove-plugin! remove-unused-plugins! reached-plugins plugin-commit
                   available-plugins plugin-entries plugin-history
                   make-update-all-plan make-source-update-plan make-plugin-update-plan make-go-back-plan
@@ -93,6 +95,8 @@
     (set! test-run? test?)
     (set! kernel-directories (library-directories))
     (set-output-folder! cache)
+    (program-repositories (string-append (path-parent program) "/repositories"))
+    (unless (current-git-operations) (current-git-operations (make-git-program-operations)))
     (when (file-directory? compiled-root) (hold-compiled-folder!))
     (manage-objects! (path-parent program) program-name (string-append compiled-root "/program") new-object-file!))
 
@@ -294,11 +298,19 @@
   ;; at most once.
   (define fetched (make-hashtable string-hash string=?))
 
-  (define (begin-operation!) (hashtable-clear! fetched))
+  ;; A library that failed is not tried again until the next operation,
+  ;; however often the libraries are resolved.
+  (define failed-placings (make-hashtable equal-hash equal?))
+
+  (define (begin-operation!)
+    (ask-programs-again!)
+    (hashtable-clear! fetched)
+    (hashtable-clear! failed-placings))
 
   (define (repository-revision! who url commit branch)
     (call-off-main
       (lambda ()
+        (unless listing? (seed-repository! store-root url commit))
         (let* ([present? (repository-present? store-root url)]
                [known (and present? commit (repository-commit store-root url commit))])
           (unless known (check-installing! who (format "~a~@[ at ~a~]" url commit)))
@@ -314,7 +326,10 @@
   ;; A line's own commit names the source that holds it: a source whose
   ;; clone lacks the commit does not hold the plugin, so the next is tried.
   (define (commit-on-disk url commit)
-    (call-off-main (lambda () (and (repository-present? store-root url) (repository-commit store-root url commit)))))
+    (call-off-main
+      (lambda ()
+        (unless listing? (seed-repository! store-root url commit))
+        (and (repository-present? store-root url) (repository-commit store-root url commit)))))
 
   (define (commit-after-fetch url commit)
     (check-installing! 'use-plugin (format "commit ~a" commit))
@@ -857,6 +872,10 @@
 
   (define (library-build-log id) (format "~a/libraries/~a.log" (build-log-folder) id))
 
+  ;; The store folder and address of each library placed from git, built or
+  ;; not.
+  (define wanted-libraries (make-eq-hashtable))
+
   (define (check-library-folder! who id line folder)
     (for-each
       (lambda (root)
@@ -899,6 +918,7 @@
             (make-library-location id folder line
               (format "~a/libraries-cache/~a/~a" (path-parent program) id (library-line-clause line 'commit))))]
       [else
+       (check-buildable! id (list line))
        (let* ([url (git-address (library-line-clause line 'git))]
               [given (library-line-clause line 'commit)]
               ;; A full commit whose folder is finished needs no git, which
@@ -907,18 +927,26 @@
                           given
                           (repository-revision! 'library url given #f))]
               [folder (format "~a/libraries/~a/~a" store-root id commit)])
+         (hashtable-set! wanted-libraries id (cons folder url))
          (unless (usable? folder)
           (check-installing! 'library (format "library ~a" id))
-          (let ([fd (call-off-main
-                     (lambda ()
-                       (use-entry! 'library folder
-                         (lambda (target)
-                           (update-repository! 'library store-root url #f
-                             (lambda () (fill-library-folder! 'library store-root url commit target id)))
-                           (run-build! 'library 'library id target (library-line-build line) program
-                             (library-build-log id))
-                           (check-library-folder! 'library id line target)))))])
-           (hashtable-set! held folder fd)))
+          (let* ([tried (list folder (library-line-build line))]
+                 [failed (hashtable-ref failed-placings tried #f)])
+            (when failed (raise failed))
+            (let ([fd (guard (c [(not (cancelled? c)) (hashtable-set! failed-placings tried c) (raise c)])
+                        (call-off-main
+                          (lambda ()
+                            (use-entry! 'library folder
+                              (lambda (target)
+                                (update-repository! 'library store-root url #f
+                                  (lambda () (fill-library-folder! 'library store-root url commit target id))))
+                              (lambda (target again?)
+                                (run-build! 'library 'library id target (library-line-build line) program
+                                  (library-build-log id)
+                                  (lambda ()
+                                    (when again? (restore-library-folder! 'library url target commit))))
+                                (check-library-folder! 'library id line target))))))])
+              (hashtable-set! held folder fd))))
          (make-library-location id folder line (format "~a/libraries/~a/~a" compiled-root id commit)))]))
 
   (define (loaded-location? location)
@@ -933,9 +961,26 @@
                   (default-library-search-handler 'import name (library-directories) (library-extensions))])
       source))
 
+  (define (ready-without-build? id line)
+    (or (not (pair? (library-line-build line)))
+        (library-line-clause line 'local)
+        (not (library-line-clause line 'git))
+        (program-library-folder id (library-line-clause line 'commit))
+        (let* ([given (library-line-clause line 'commit)]
+               [commit (if (full-commit? given) given (commit-on-disk (git-address (library-line-clause line 'git)) given))])
+          (and commit (entry-built? (format "~a/libraries/~a/~a" store-root id commit))))))
+
+  ;; A library that a build clause makes is not fetched where no build can
+  ;; run. A listing fetches nothing, and says what is not installed.
+  (define (check-buildable! id lines)
+    (unless (or listing? (exists (lambda (line) (ready-without-build? id line)) lines) (programs-start?))
+      (errorf 'library "no program can be started to build library ~a" id)))
+
   ;; Chez loads a library once per process, so a library whose libraries
   ;; are loaded keeps its folder until the next start.
   (define (locate-library! id requests)
+    ;; Before a line is chosen, since comparing two commits fetches them.
+    (check-buildable! id (map car requests))
     (let-values ([(line overridden) (choose-library-line 'library id requests (descendant 'library id))])
       (for-each
         (lambda (requester)
@@ -986,18 +1031,77 @@
     (and (string? commit) (fx= (string-length commit) 40)
          (for-all (lambda (c) (memv c (string->list "0123456789abcdef"))) (string->list commit))))
 
+  (define-condition-type &library-failure &condition make-library-failure library-failure?
+    (id library-failure-id))
+
+  ;; Each library that plugins ask for and cannot have, with why and those
+  ;; plugins.
+  (define library-failures (make-eq-hashtable))
+
+  (define (unique items)
+    (fold-right (lambda (item kept) (if (member item kept) kept (cons item kept))) '() items))
+
   (define (fail-library! id requests c)
     (report-left-out! c)
+    (let* ([requesters (unique (map cdr requests))]
+           [plugins (unique (map cdr (filter pair? requesters)))]
+           [mark (lambda (c) (condition c (make-library-failure id)))])
+      (unless (null? plugins)
+        (hashtable-set! library-failures id (cons c plugins)))
+      (for-each
+        (lambda (requester)
+          (cond
+            [(memq requester '(configuration repl))
+             (hashtable-set! line-failures (cons 'library id) (if (null? plugins) c (mark c)))]
+            [else
+             (unless (hashtable-contains? line-failures (cons 'plugin (cdr requester)))
+               (hashtable-set! line-failures (cons 'plugin (cdr requester))
+                 (mark (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c))))]))
+        requesters)))
+
+  (define (failed-for? name id)
+    (let ([failure (reach-failure (list name))])
+      (and failure (library-failure? failure) (eq? (library-failure-id failure) id))))
+
+  ;; Each as (id why plugins dependents): the plugins that ask for the
+  ;; library, and those that go without for importing one of them.
+  (define (failed-libraries)
+    (map (lambda (id)
+           (let* ([failure (hashtable-ref library-failures id #f)] [plugins (cdr failure)])
+             (list id (failure-text (car failure)) plugins
+               (filter (lambda (name) (and (not (memq name plugins)) (failed-for? name id))) reached-order))))
+         (sort symbol<? (vector->list (hashtable-keys library-failures)))))
+
+  (define told-libraries (make-eq-hashtable))
+
+  ;; A library's failure is told once, naming every plugin that goes
+  ;; without, and the configuration's lines for them are then passed over.
+  (define (report-library-failures!)
+    (hashtable-clear! told-libraries)
     (for-each
-      (lambda (requester)
-        (cond
-          [(memq requester '(configuration repl))
-           (hashtable-set! line-failures (cons 'library id) c)]
-          [else
-           (unless (hashtable-contains? line-failures (cons 'plugin (cdr requester)))
-             (hashtable-set! line-failures (cons 'plugin (cdr requester))
-               (wrapped-failure 'use-plugin (format "plugin ~a needs library ~a" (cdr requester) id) c)))]))
-      (fold-right (lambda (r kept) (if (member r kept) kept (cons r kept))) '() (map cdr requests))))
+      (lambda (failed)
+        (let-values ([(id why plugins dependents) (apply values failed)])
+          (let ([one? (null? (cdr plugins))])
+            (report
+              (condition (make-error) (make-who-condition 'use-plugin)
+                (make-message-condition
+                  (format "~a ~{~a~^, ~} ~a library ~a: ~a~a"
+                    (if one? "plugin" "plugins") plugins (if one? "needs" "need") id why
+                    (if (null? dependents)
+                        ""
+                        (format "; nor what imports ~a: ~{~a~^, ~}" (if one? "it" "them") dependents)))))))
+          (hashtable-set! told-libraries id #t)))
+      (failed-libraries)))
+
+  ;; init.ss evaluated again after the start tells again.
+  (define (forget-told-libraries!) (hashtable-clear! told-libraries))
+
+  (define (line-told? form)
+    (let ([failure (cond
+                     [(plugin-line? form) (reach-failure (list (line-name form)))]
+                     [(library-line? form) (hashtable-ref line-failures (cons 'library (library-line-id form)) #f)]
+                     [else #f])])
+      (and failure (library-failure? failure) (hashtable-contains? told-libraries (library-failure-id failure)))))
 
   ;; A plugin's systems are its own, so its tests' manifest names none.
   (define (requests-of requester folder)
@@ -1037,6 +1141,7 @@
   (define (resolve-libraries!)
     (let ([requests (base-requests)])
       (hashtable-clear! library-requesters)
+      (hashtable-clear! library-failures)
       (set! libraries-placed 0)
       (set! libraries-requested (length (request-ids requests)))
       (count-work!)
@@ -1407,15 +1512,21 @@
     (check-main-thread 'remove-unused-plugins!)
     (call-resolving 'remove-unused-plugins!
       (lambda ()
-        (let ([kept (append (map origin-folder (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins)))
-                            (map (lambda (id) (location-folder (hashtable-ref library-locations id #f))) (located-libraries)))]
-              [addresses (map url-key
+        ;; A library that could not be built has no location, and what was
+        ;; fetched of it is kept too.
+        (let* ([wanted (filter values (map (lambda (id) (hashtable-ref wanted-libraries id #f))
+                                           (vector->list (hashtable-keys library-requesters))))]
+               [kept (append (map origin-folder (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins)))
+                             (map (lambda (id) (location-folder (hashtable-ref library-locations id #f))) (located-libraries))
+                             (map car wanted))]
+               [addresses (map url-key
                            (append (map (lambda (s) (git-address (line-clause s 'git))) (filter (lambda (s) (line-clause s 'git)) (all-sources)))
                                    (filter values (map origin-address (filter (lambda (o) (eq? (origin-kind o) 'git)) (reached-origins))))
                                    (filter values (map (lambda (name) (origin-address (skipped-plugin-origin (hashtable-ref origins name #f))))
                                                        (filter declared-skip reached-order)))
                                    (filter values (map (lambda (id) (library-line-clause (location-line (hashtable-ref library-locations id #f)) 'git))
-                                                       (located-libraries)))))]
+                                                       (located-libraries)))
+                                   (map cdr wanted)))]
               [removed 0])
           (define (entries folder)
             (if (file-directory? folder)
@@ -1845,8 +1956,15 @@
             (let ([failure (plugin-failure name)])
               (when failure
                 (set! failed (+ failed 1))
-                (install-line! (format "plugin ~a cannot be installed: ~a" name (failure-text failure))))))
+                (unless (library-failure? failure)
+                  (install-line! (format "plugin ~a cannot be installed: ~a" name (failure-text failure)))))))
           reached-order)
+        (for-each
+          (lambda (failed)
+            (let-values ([(id why plugins dependents) (apply values failed)])
+              (install-line! (format "library ~a cannot be installed: ~a; not loaded: ~{~a~^, ~}" id why
+                               (append plugins dependents)))))
+          (failed-libraries))
         (let ([modules (fold-left
                          (lambda (kept name) (if (member name kept) kept (append kept (list name))))
                          '()
@@ -2146,24 +2264,26 @@
     ;; evaluated as the configuration's from elsewhere, or at the REPL, is
     ;; read here.
     (unless read-already? (read-repl-form! datum))
-    (raise-line-failure datum)
-    (cond
-      [(or (library-line? datum) (source-line? datum)) (void)]
-      [(plugin-line? datum)
-       (let ([name (list (cadr datum))])
-         (reach-names! (list name) 'repl)
-         (cond
-           ;; The configuration's start reported every plugin it skips, once.
-           [(skip-text name) => (lambda (text) (unless read-already? (report-warning 'use-plugin text)))]
-           [else
-            (%evaluate `(import ,name))
-            (let ([config (assq 'config (cddr datum))])
-              (when config
-                (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
-                          (cdr (%parts (car (last-pair (%parts form))))))))
-            (void)]))]
-      [(plugin-form? datum) (%evaluate-plugin form)]
-      [else (%evaluate form)])))
+    (let ([told? (and read-already? (line-told? datum))])
+      (unless told? (raise-line-failure datum))
+      (cond
+        [told? (void)]
+        [(or (library-line? datum) (source-line? datum)) (void)]
+        [(plugin-line? datum)
+         (let ([name (list (cadr datum))])
+           (reach-names! (list name) 'repl)
+           (cond
+             ;; The configuration's start reported every plugin it skips, once.
+             [(skip-text name) => (lambda (text) (unless read-already? (report-warning 'use-plugin text)))]
+             [else
+              (%evaluate `(import ,name))
+              (let ([config (assq 'config (cddr datum))])
+                (when config
+                  (for-each (lambda (f) (call-reporting f (lambda () (%eval-config-form f)) void))
+                            (cdr (%parts (car (last-pair (%parts form))))))))
+              (void)]))]
+        [(plugin-form? datum) (%evaluate-plugin form)]
+        [else (%evaluate form)]))))
 
 (define (%eval-config-form form)
   (let ([datum (%unwrap form)])
@@ -2250,12 +2370,14 @@
       (call-reporting #f
         (lambda ()
           (read-configuration! '() '())
+          (report-library-failures!)
           (let ([file (%configuration-file)])
             (when (file-exists? file)
               (%for-each-form
                 (lambda (form) (call-reporting form (lambda () (eval-form form)) void))
                 (form-reader (read-text-file file) file)))))
         void)))
+  (forget-told-libraries!)
   (stop-telling-of-compiles!)
   (configuration-loaded))
 

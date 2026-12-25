@@ -2,10 +2,10 @@
   (export
     delete-tree
     write-file-atomically!
-    run-git
-    git
     commits-equal?
     run-build!
+    programs-start?
+    ask-programs-again!
     program-c-compiler
     call-off-main
     source-extensions
@@ -68,19 +68,11 @@
     (let ([lines (last-lines text 1)])
       (if (null? lines) "" (car lines))))
 
-  ;; While an install runs the main thread waits for git, so neither git
-  ;; nor ssh may wait for an answer on Tuna's terminal: ssh reads the
+  ;; While an install runs the main thread waits for a build, so no git or
+  ;; ssh in it may wait for an answer on Tuna's terminal: ssh reads the
   ;; terminal itself, not its input, and fails at once when its asking
   ;; program is told to be false.
   (define no-prompts '("GIT_TERMINAL_PROMPT=0" "SSH_ASKPASS=false" "SSH_ASKPASS_REQUIRE=force"))
-
-  (define (run-git arguments)
-    (run-program "env" (append no-prompts (cons "git" arguments))))
-
-  (define (git who url . arguments)
-    (let-values ([(status output) (run-git arguments)])
-      (unless (eqv? status 0)
-        (errorf who "git failed for ~a: ~a" url (last-line output)))))
 
   ;; A commit may be written abbreviated.
   (define (commits-equal? a b)
@@ -96,36 +88,55 @@
         [else (errorf 'plugins:c-compiler "~a is missing; build Tuna with make exe" file)])))
 
   ;; The build runs in a process of its own, so one that crashes, loops,
-  ;; exits or changes its directory leaves Tuna running; git and ssh in it
-  ;; ask nothing, as for Tuna's own git. It is no part of a make that may
+  ;; exits or changes its directory leaves Tuna running. It is no part of a make that may
   ;; have started Tuna, so it must not join that make's job server; and a
   ;; makefile's $(SCHEME) is Tuna's own Chez. Its $(CC), unless the user
   ;; set CC, is the compiler Tuna was built with, since the cc first on
   ;; PATH may be one that cannot build for this system, as Nix's GCC on
   ;; macOS.
-  (define (run-build! who kind id root command program log)
-    (let ([command (or command
-                       (if (file-exists? (string-append root "/build.ss"))
-                           (list program "--script" "build.ss")
-                           '()))])
-      (unless (null? command)
-        (call-with-install-step "Building" "Built" (format "~a" id)
-          (lambda (step)
-            (let-values ([(status output)
-                          (run-program "/bin/sh"
-                            (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
-                                    no-prompts
-                                    (list (string-append "CC=" (program-c-compiler program)) (string-append "SCHEME=" program))
-                                    command))])
-              (make-folders! (path-parent log))
-              (call-with-output-file log
-                (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))
-                'append)
-              (unless (eqv? status 0)
-                (for-each (lambda (line) (install-step-note! step line)) (last-lines output 20))
-                (install-step-log-path! step log)
-                (errorf who "the build of ~a ~a failed with status ~a: ~a (output in ~a)"
-                  kind id status (last-line output) log))))))))
+  (define programs-answer 'unasked)
+
+  (define (ask-programs-again!) (set! programs-answer 'unasked))
+
+  ;; system raises where no process can be made, and gives 127 where there
+  ;; is no shell; neither is a build's own failure.
+  (define (programs-start?)
+    (when (eq? programs-answer 'unasked)
+      (set! programs-answer
+        (guard (c [(serious-condition? c) #f])
+          (eqv? 0 (system "exit 0")))))
+    programs-answer)
+
+  ;; prepare! is called before a build that is about to run.
+  (define run-build!
+    (case-lambda
+      [(who kind id root command program log) (run-build! who kind id root command program log void)]
+      [(who kind id root command program log prepare!)
+       (let ([command (or command
+                          (if (file-exists? (string-append root "/build.ss"))
+                              (list program "--script" "build.ss")
+                              '()))])
+         (unless (null? command)
+           (unless (programs-start?)
+             (errorf who "no program can be started to build ~a ~a" kind id))
+           (prepare!)
+           (call-with-install-step "Building" "Built" (format "~a" id)
+             (lambda (step)
+               (let-values ([(status output)
+                             (run-program "/bin/sh"
+                               (append (list "-c" "cd \"$1\" && shift && unset MAKEFLAGS MAKELEVEL MFLAGS && exec \"$@\"" "sh" root "env")
+                                       no-prompts
+                                       (list (string-append "CC=" (program-c-compiler program)) (string-append "SCHEME=" program))
+                                       command))])
+                 (make-folders! (path-parent log))
+                 (call-with-output-file log
+                   (lambda (p) (fprintf p "build of ~a, status ~a\n~a" root status output))
+                   'append)
+                 (unless (eqv? status 0)
+                   (for-each (lambda (line) (install-step-note! step line)) (last-lines output 20))
+                   (install-step-log-path! step log)
+                   (errorf who "the build of ~a ~a failed with status ~a: ~a (output in ~a)"
+                     kind id status (last-line output) log)))))))]))
 
   ;; Git and builds block, so a task runs them on a thread of its own and
   ;; pauses, and the main thread goes on. A cancel ends the waiting task

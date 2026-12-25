@@ -6,7 +6,7 @@ chez_dir=$1
 shift
 dir=$(mktemp -d "${TMPDIR:-/tmp}/tuna-test-host.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
-$CC -O2 -I"$chez_dir" -Iboot -o "$dir/host" boot/test-host.c boot/tuna.c build/boot/boot-files.o \
+$CC -O2 -I"$chez_dir" -Iboot -o "$dir/host" boot/test-host.c boot/tuna.c ${LIBGIT2:-} build/boot/boot-files.o \
   "$chez_dir/libkernel.a" "$chez_dir/liblz4.a" "$chez_dir/libz.a" "$@" -lpthread
 mkdir -p "$dir/home/.config/tuna"
 

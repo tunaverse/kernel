@@ -19,13 +19,18 @@
 
 (define version-0 (git-settings '("protocol.file.allow" . "always") '("protocol.version" . "0")))
 
-(define (library-with-submodule! name build-forms)
+(define library-with-submodule!
+  (case-lambda
+    [(name build-forms) (library-with-submodule! name build-forms plugins-test:remote-url)]
+    [(name build-forms sub-url)
   (let* ([sub (string-append name "-sub")]
          [pinned (plugins-test:commit! sub (list (cons "file" "pinned\n")))])
     (plugins-test:commit! sub (list (cons "file" "later\n")))
     (plugins-test:commit! name (list (cons "build.ss" (plugins-test:forms-text build-forms))))
     (let ([folder (plugins-test:remote-folder name)])
-      (plugins-test:git! folder "submodule" "add" "-q" (plugins-test:remote-url sub) "sub")
+      ;; libgit2 asks for a commit no branch ends at only where told it may.
+      (plugins-test:git! (plugins-test:remote-folder sub) "config" "uploadpack.allowReachableSHA1InWant" "true")
+      (plugins-test:git! folder "submodule" "add" "-q" (sub-url sub) "sub")
       (plugins-test:git! (string-append folder "/sub") "checkout" "-q" pinned)
       (let ([commit (plugins-test:commit! name '())])
         (plugins-test:commit! (string-append name "-user")
@@ -33,10 +38,11 @@
                       (plugins-test:forms-text
                         `((library ,(string->symbol name) (git ,(plugins-test:remote-url name)) (commit ,commit)))))
                 (cons (format "src/~a-user.sls" name) (plugins-test:module-text (string->symbol (format "~a-user" name)) '((define (who) "user"))))))
-        (values commit pinned)))))
+        (values commit pinned))))]))
 
 (define (scenario-using! name)
   (let ([home (plugins-test:scenario name)])
+    (plugins-test:allow-file-protocol! home)
     (plugins-test:write-scenario-init! home
       `((import (tuna)) (use-plugin ,(string->symbol (string-append name "-user")) (git ,(plugins-test:remote-url (string-append name "-user"))))))
     home))
@@ -49,7 +55,9 @@
     (plugins-test:string-trim output)))
 
 (test "tuna --install shows each step as a plain line where standard error is no terminal, fetches a library's submodule at its pinned commit alone, and ends with a summary"
-  (let-values ([(commit pinned) (library-with-submodule! "steps-plain" '((display "compiling part one\n")))])
+  (plugins-test:call-with-git-daemon
+   (lambda (served)
+  (let-values ([(commit pinned) (library-with-submodule! "steps-plain" '((display "compiling part one\n")) served)])
     (let ([home (scenario-using! "steps-plain")])
       (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f file-allowed)])
         (check-equal? 0 status)
@@ -71,17 +79,32 @@
         (check (not (plugins-test:contains? errors "Unpacking")))
         (check (not (plugins-test:contains? errors "\x1b;"))))
       (check-equal? "true" (git-in (submodule-folder home "steps-plain" commit) "rev-parse" "--is-shallow-repository"))
-      (check-equal? pinned (git-in (submodule-folder home "steps-plain" commit) "rev-parse" "HEAD")))))
+      (check-equal? pinned (git-in (submodule-folder home "steps-plain" commit) "rev-parse" "HEAD")))))))
 
 (test "a submodule whose remote refuses its pinned commit alone takes its full history, and its step line says so"
-  (let-values ([(commit pinned) (library-with-submodule! "steps-full" '((display "compiling part one\n")))])
+  (plugins-test:call-with-git-daemon
+   (lambda (served)
+  (let-values ([(commit pinned) (library-with-submodule! "steps-full" '((display "compiling part one\n")) served)])
+    (plugins-test:git! (plugins-test:remote-folder "steps-full-sub") "config" "uploadpack.allowReachableSHA1InWant" "false")
     (let ([home (scenario-using! "steps-full")])
       (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f version-0)])
         (check-equal? 0 status)
-        (check (plugins-test:contains? errors "     Fetched steps-full sub with its full history, as its remote refused a shallow fetch  "))
+        ;; libgit2 does not tell a refusal from another failure.
+        (check (plugins-test:contains? errors
+                 (format "     Fetched steps-full sub with its full history, as ~a  "
+                   (if plugins-test:program-runs-git? "its remote refused a shallow fetch" "a shallow fetch failed"))))
         (check (plugins-test:contains? errors "     Fetched steps-full submodules  ")))
       (check-equal? "false" (git-in (submodule-folder home "steps-full" commit) "rev-parse" "--is-shallow-repository"))
-      (check-equal? pinned (git-in (submodule-folder home "steps-full" commit) "rev-parse" "HEAD")))))
+      (check-equal? pinned (git-in (submodule-folder home "steps-full" commit) "rev-parse" "HEAD")))))))
+
+(test "a library's submodule at a local path is refused unless git's configuration allows it"
+  (let-values ([(commit pinned) (library-with-submodule! "steps-local" '((display "compiling part one\n")))])
+    (let ([home (scenario-using! "steps-local")])
+    (delete-file (plugins-test:scenario-file home ".gitconfig"))
+      (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
+        (check-equal? 1 status)
+        (check (plugins-test:contains? output "git failed for"))
+        (check (not (file-exists? (string-append (submodule-folder home "steps-local" commit) "/file"))))))))
 
 (test "a failed build shows its last lines and the path of the log that holds its whole output, and fails the install"
   (library-with-submodule! "steps-failing" '((display "compiling part one\n") (display "error: part two is broken\n") (exit 3)))
@@ -93,7 +116,8 @@
         (check (plugins-test:contains? errors "compiling part one\nerror: part two is broken\n"))
         (check (plugins-test:contains? errors (string-append "         Log " log "\n")))
         (check (plugins-test:contains? (plugins-test:read-file log) "error: part two is broken")))
-      (check (plugins-test:contains? output "plugin steps-failing-user cannot be installed"))
+      (check (plugins-test:contains? output "library steps-failing cannot be installed: the build of library steps-failing failed"))
+      (check (plugins-test:contains? output "; not loaded: steps-failing-user\n"))
       (check (plugins-test:contains? errors ", 1 failed  ")))))
 
 (define (terminal-install home)

@@ -17,6 +17,12 @@ endif
 ifeq ($(strip $(CC)),)
 CC := $(if $(filter Darwin,$(SYSTEM)),/usr/bin/cc,cc)
 endif
+# Set to what links libgit2, and to the flags that find its headers, to
+# build a program whose plugin manager needs no git program.
+LIBGIT2_LIBRARIES ?=
+LIBGIT2_CFLAGS ?=
+# What a program that links Tuna adds, its own C included.
+LIBGIT2 := $(if $(strip $(LIBGIT2_LIBRARIES)),$(LIBGIT2_CFLAGS) -rdynamic plugins/plugins/git-libgit2.c $(LIBGIT2_LIBRARIES))
 OBJ := build/obj
 space := $() $()
 LIBDIRS := $(subst $(space),:,$(foreach root,src $(sort $(wildcard lib/*/src)),$(root)::$(OBJ)/$(root)))
@@ -41,7 +47,7 @@ test: exe
 
 test-core: exe
 	CC='$(CC)' SYSTEM_LIBRARIES='$(SYSTEM_LIBRARIES)' sh boot/test-check.sh $(SCHEME) $(CHEZ_DIR)
-	CC='$(CC)' sh boot/test-host.sh $(CHEZ_DIR) $(SYSTEM_LIBRARIES)
+	CC='$(CC)' LIBGIT2='$(LIBGIT2)' sh boot/test-host.sh $(CHEZ_DIR) $(SYSTEM_LIBRARIES)
 	sh boot/test-two-programs.sh $(SCHEME)
 	build/bin/tuna --test tests
 
@@ -77,7 +83,7 @@ exe: build
 	cp -R src/. $(addsuffix /.,$(wildcard lib/*/src)) build/bin/source/
 	ln -s ../bin/plugins ../bin/c-compiler build/first/
 	sh boot/build-plugins.sh build/first/tuna
-	$(SCHEME) -q --script boot/carry.ss
+	$(SCHEME) -q --script boot/carry.ss $(if $(LIBGIT2),plugins/plugins/use-libgit2.ss)
 	$(call link,build/bin/tuna)
 	rm -rf build/bin/plugins-cache
 	mv build/first/plugins-cache build/bin/
@@ -86,7 +92,7 @@ exe: build
 define link
 	$(SCHEME) -q --script boot/make-boot.ss $(CHEZ_DIR)
 	$(CC) -c -I build/boot -o build/boot/boot-files.o boot/embed.S
-	$(CC) -O2 -I$(CHEZ_DIR) -o $(1) boot/main.c boot/tuna.c build/boot/boot-files.o \
+	$(CC) -O2 -I$(CHEZ_DIR) -o $(1) boot/main.c boot/tuna.c $(LIBGIT2) build/boot/boot-files.o \
 	  $(CHEZ_DIR)/libkernel.a $(CHEZ_DIR)/liblz4.a $(CHEZ_DIR)/libz.a $(SYSTEM_LIBRARIES)
 endef
 

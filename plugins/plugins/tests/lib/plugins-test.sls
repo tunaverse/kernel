@@ -163,6 +163,42 @@
         (substring s 0 end))))
 
 (define (short commit) (substring commit 0 7))
+
+;; A remote over file:// cannot be fetched shallow by every client, and a
+;; server is stalled or refuses a commit only when it runs on its own.
+;; thunk is given a procedure of a remote's name giving its address.
+;; environment is the server's, as a list of NAME=VALUE.
+(define call-with-git-daemon
+  (case-lambda
+    [(thunk) (call-with-git-daemon '() thunk)]
+    [(environment thunk)
+     (let ([pid-file (home-path "git-daemon.pid")] [probe (remote-folder "probe")])
+       (unless (file-directory? probe) (commit! "probe" '()))
+       (let start ([tries 5])
+         (let* ([port (+ 20000 (mod (+ (get-process-id) (time-nanosecond (current-time)) (* tries 997)) 20000))]
+                [url (lambda (name) (format "git://127.0.0.1:~a/~a" port name))]
+                ;; Only the daemon started here is killed. A pause leaves a
+                ;; dynamic-wind, so it is stopped by hand.
+                [stop (lambda ()
+                        (system (format "p=$(cat ~a 2>/dev/null); case \"$(ps -o args= -p \"$p\" 2>/dev/null)\" in *--port=~a*) kill $p;; esac"
+                                  (shell-quote pid-file) port)))])
+           (when (file-exists? pid-file) (delete-file pid-file))
+           (system (format "env~{ ~a~} git daemon --listen=127.0.0.1 --port=~a --base-path=~a --export-all --pid-file=~a ~a </dev/null >/dev/null 2>&1 &"
+                     (map shell-quote environment) port (shell-quote (remote-folder "")) (shell-quote pid-file)
+                     (shell-quote (remote-folder ""))))
+           (guard (c [#t (stop) (raise c)])
+             (cond
+               [(let wait ([left 50])
+                  (and (> left 0)
+                       (or (and (file-exists? pid-file)
+                                (let-values ([(status output) (run-program "git" (list "ls-remote" (url "probe")))])
+                                  (zero? status)))
+                           (begin (pause 100000000) (wait (- left 1))))))
+                (thunk url)
+                (stop)]
+               [(> tries 1) (stop) (start (- tries 1))]
+               [else (errorf 'plugins-test:call-with-git-daemon "git daemon did not start")])))))]))
+
 ;;; Scenarios: a Tuna of its own, in a home of its own
 
 (define (scenario name)
@@ -183,8 +219,27 @@
         (call-with-input-file file (lambda (p) (let loop () (let ([x (read p)]) (if (eof-object? x) '() (cons x (loop)))))))
         '())))
 
+(define program-runs-git? (not (foreign-entry? "tg_init")))
+
+;; A program that runs no git is given one that fails, so none of its
+;; Tunas passes by running the test machine's.
+(define (%no-git)
+  (let ([folder (home-path "no-git")])
+    (unless (file-directory? folder)
+      (mkdir folder)
+      (call-with-output-file (string-append folder "/git")
+        (lambda (p) (put-string p "#!/bin/sh\necho \"git: run by a Tuna that is to run none: $*\" >&2\nexit 127\n")))
+      (chmod (string-append folder "/git") #o755))
+    (list (cons "PATH" (string-append folder ":" (getenv "PATH"))))))
+
+;; A repository on this machine may name one as a library's submodule only
+;; where git's configuration allows it.
+(define (allow-file-protocol! home)
+  (write-file! (string-append home "/.gitconfig") "[protocol \"file\"]\n\tallow = always\n"))
+
 (define (scenario-environment home store extra)
-  `(("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
+  `(,@(if program-runs-git? '() (%no-git))
+    ("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
     ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f)
     ("TUNA_STORE" . ,(if (eq? store 'shared) (getenv "TUNA_STORE") store)) ("TUNA_COMPILED" . #f) ("TUNA_TESTS" . #f)
     ,@extra))

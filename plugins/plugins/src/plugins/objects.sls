@@ -73,6 +73,15 @@
     (define (own-object object)
       (let ([inside (inside-program object)]) (and inside (string-append own inside))))
 
+    (define cache (string-append program-folder "/plugins-cache/"))
+
+    ;; The program may carry an object for a module whose source is
+    ;; elsewhere, as when init.ss names a git source for the same
+    ;; plugins the program was built from.
+    (define (program-cache-object name)
+      (let ([path (format "~a~a/~{~a~^/~}.so" cache (car name) name)])
+        (and (file-exists? path) path)))
+
     ;; Each compile has an identity, since what imports a library works with
     ;; no other compile of it. library-object-filename tells which one is
     ;; loaded: a compile's file has a name no other has, and a library
@@ -221,6 +230,8 @@
           (let* ([own (own-object object)] [kept (or own object)] [placed (time-placed kept)])
             (or (and own (load-good! name source own))
                 (load-good! name source object)
+                (let ([carried (and (not (inside-program object)) (program-cache-object name))])
+                  (and carried (load-good! name source carried)))
                 (compile-and-keep! source kept placed))))))
 
     ;; Chez is told of no object, and so asks its compile handler, which it

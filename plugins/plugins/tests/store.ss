@@ -59,7 +59,7 @@
     (check-equal? '("" "")
       (plugins-test:run-scenarios-at-once homes store (list (cons "PATH" (string-append bin ":" (getenv "PATH"))))))
     (for-each (lambda (home) (check-equal? '("a1" "b1") (call-with-input-file (plugins-test:scenario-file home "result") read))) homes)
-    (check-equal? "start\nend\n" (plugins-test:read-file log))
+    (when plugins-test:program-runs-git? (check-equal? "start\nend\n" (plugins-test:read-file log)))
     (check-equal? '("store.git") (repositories store))))
 
 (test "a plugin's folder is kept by its content: one unchanged across commits keeps its path, one changed gets another"

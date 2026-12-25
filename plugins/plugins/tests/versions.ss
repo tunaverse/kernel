@@ -142,6 +142,11 @@
         (check-equal? '("g1") (start home (configuration home) '((gamma:who))))
         (rename-file moved (plugins-test:remote-folder "set"))))))
 
+(define (lines-holding text part)
+  (filter (lambda (line) (plugins-test:contains? line part))
+    (let ([p (open-input-string text)])
+      (let loop () (let ([l (get-line p)]) (if (eof-object? l) '() (cons l (loop))))))))
+
 (test "update all fetches each repository once, however many lines come from it"
   (let ([home (plugins-test:scenario "fetch-once")] [bin (plugins-test:logging-git (plugins-test:home-path "logging-git"))])
     (start home `((source set (git ,url) (commit ,c1)) (use-plugin alpha (commit ,c1))
@@ -149,11 +154,12 @@
            '())
     (plugins-test:commit! "set" (list (who-plugin "alpha" "a6")))
     (let-values ([(status output errors)
-                  (plugins-test:run-scenario home '("--update") #f (list (cons "PATH" (string-append bin ":" (getenv "PATH")))))])
-      (check-equal? 0 status))
-    (check-equal? 1 (length (filter (lambda (line) (plugins-test:contains? line " fetch "))
-                                    (let ([p (open-input-string (plugins-test:read-file (string-append bin "/log")))])
-                                      (let loop () (let ([l (get-line p)]) (if (eof-object? l) '() (cons l (loop)))))))))))
+                  (plugins-test:run-scenario home '("--update") #f
+                    (if plugins-test:program-runs-git? (list (cons "PATH" (string-append bin ":" (getenv "PATH")))) '()))])
+      (check-equal? 0 status)
+      (if plugins-test:program-runs-git?
+          (check-equal? 1 (length (lines-holding (plugins-test:read-file (string-append bin "/log")) " fetch ")))
+          (check-equal? 1 (length (lines-holding errors "Updated set ")))))))
 
 (test "deleting a line's (pin) lets the next update move it again"
   (let ([home (plugins-test:scenario "follow-again")])

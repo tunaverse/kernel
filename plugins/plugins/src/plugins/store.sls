@@ -3,6 +3,8 @@
     url-key
     repository-path
     repository-present?
+    program-repositories
+    seed-repository!
     update-repository!
     repository-commit
     branch-commit
@@ -16,8 +18,9 @@
     entry-built?
     prune-entry!
     fill-plugin-folder!
-    fill-library-folder!)
-  (import (chezscheme) (plugins files) (plugins installs) (plugins locks) (plugins process) (plugins steps))
+    fill-library-folder!
+    restore-library-folder!)
+  (import (chezscheme) (plugins files) (plugins installs) (plugins git-operations) (plugins locks) (plugins steps))
 
   (define (string-split s c)
     (let loop ([chars (string->list s)] [part '()] [parts '()])
@@ -33,8 +36,17 @@
   (define (without-prefix prefix s)
     (and (string-prefix? prefix s) (substring s (string-length prefix) (string-length s))))
 
-  (define (lines text)
-    (filter (lambda (line) (not (string=? line ""))) (string-split text #\newline)))
+  (define (ops) (current-git-operations))
+
+  ;; An operation's failure is reported as the line that asked for it, and
+  ;; names the repository.
+  (define (operate who url operation . arguments)
+    (guard (c [(error? c)
+               (errorf who "git failed for ~a: ~a" url
+                 (if (irritants-condition? c)
+                     (apply format (condition-message c) (condition-irritants c))
+                     (condition-message c)))])
+      (apply (operation (ops)) arguments)))
 
   ;; One clone per address, so two spellings of an address that git
   ;; treats alike share it: the scheme, a user, a trailing slash and .git
@@ -65,59 +77,158 @@
           (substring joined 0 (fx- (string-length joined) 4))
           joined)))
 
-  (define (repository-path store url) (format "~a/repositories/~a.git" store (url-key url)))
+  ;; A clone made for one commit has no branches and little history, so it
+  ;; is never where a full clone of its address is looked for. Both are under
+  ;; repositories, so what a program carries of that folder holds both.
+  (define (full-clone url) (string-append (url-key url) ".git"))
+  (define (commit-clone url) (string-append ".pins/" (full-clone url)))
 
-  (define (repository-present? store url) (file-exists? (string-append (repository-path store url) "/HEAD")))
+  (define (clone-path store clone) (format "~a/repositories/~a" store clone))
 
-  (define (git-output who url . arguments)
-    (let-values ([(status output) (run-git arguments)])
-      (unless (eqv? status 0)
-        (errorf who "git failed for ~a: ~a" url (let ([all (lines output)]) (if (null? all) "" (car (last-pair all))))))
-      output))
+  (define (repository-path store url) (clone-path store (full-clone url)))
 
-  (define (git-succeeds? . arguments)
-    (let-values ([(status output) (run-git arguments)]) (eqv? status 0)))
+  (define (cloned? path) (file-exists? (string-append path "/HEAD")))
 
-  (define (trimmed s)
-    (let loop ([end (string-length s)])
-      (if (and (fx> end 0) (char-whitespace? (string-ref s (fx- end 1))))
-          (loop (fx- end 1))
-          (substring s 0 end))))
+  ;; commit #f asks for the clone alone.
+  (define (holds? path commit)
+    (and (cloned? path)
+         (or (not commit) (and ((git-operations-resolve (ops)) path (string-append commit "^{commit}")) #t))))
 
-  ;; A bare clone fetches no branch by default, so its branches are made
-  ;; to follow the remote's. It is cloned beside its place and renamed, so
-  ;; a clone cut short is never taken for one.
-  (define (clone-repository! who store url)
-    (let* ([path (repository-path store url)] [temporary (format "~a.new-~a" path (gensym->unique-string (gensym)))])
-      (make-folders! (path-parent path))
+  (define (repository-present? store url) (cloned? (repository-path store url)))
+
+  ;; A program may carry clones, so that what they hold needs no network.
+  ;; Fetches go to the store's copy alone.
+  (define program-repositories (make-parameter #f))
+
+  (define (carried clone)
+    (and (program-repositories)
+         (let ([path (string-append (program-repositories) "/" clone)])
+           (and (cloned? path) path))))
+
+  (define (copy-tree! from to)
+    (if (file-directory? from #f)
+        (begin
+          (mkdir to)
+          (for-each (lambda (entry) (copy-tree! (string-append from "/" entry) (string-append to "/" entry)))
+                    (directory-list from)))
+        (call-with-port (open-file-input-port from)
+          (lambda (in)
+            (call-with-port (open-file-output-port to)
+              (lambda (out)
+                (let ([buffer (make-bytevector 65536)])
+                  (let loop ()
+                    (let ([n (get-bytevector-n! in buffer 0 65536)])
+                      (unless (eof-object? n)
+                        (put-bytevector out buffer 0 n)
+                        (loop)))))))))))
+
+  ;; A repository is made beside its place and renamed, so one cut short is
+  ;; never taken for one. Its lock is held, so what an ended Tuna left
+  ;; beside it is deleted first.
+  (define (make-repository! path make!)
+    (let ([folder (path-parent path)] [left (string-append (path-last path) ".new-")])
+      (for-each (lambda (entry)
+                  (when (string-prefix? left entry) (delete-tree (string-append folder "/" entry))))
+                (directory-list folder)))
+    (let ([temporary (format "~a.new-~a" path (gensym->unique-string (gensym)))])
       (guard (c [#t (delete-tree temporary) (raise c)])
-        (git who url "clone" "--quiet" "--bare" url temporary)
-        (git who url "-C" temporary "config" "remote.origin.fetch" "+refs/heads/*:refs/heads/*")
+        (make! temporary)
         (rename-file temporary path))))
+
+  (define (lines-of path)
+    (if (file-exists? path)
+        (filter (lambda (line) (not (string=? line "")))
+          (string-split (call-with-port (open-input-file path)
+                          (lambda (p) (let ([text (get-string-all p)]) (if (eof-object? text) "" text))))
+                        #\newline))
+        '()))
+
+  ;; The store's clone keeps what it has and gains what the carried one has,
+  ;; so a commit fetched since stays. Objects are named by what they hold, so
+  ;; none is overwritten. Each file is copied beside its place and renamed,
+  ;; and a pack goes before the index that names it, so a Tuna ended in the
+  ;; middle leaves nothing half there.
+  (define (add-carried! from to)
+    (let add! ([name "objects"])
+      (let ([source (string-append from "/" name)] [target (string-append to "/" name)])
+        (cond
+          [(file-directory? source #f)
+           (make-folders! target)
+           (let-values ([(indexes others) (partition (lambda (entry) (string-suffix? ".idx" entry)) (directory-list source))])
+             (for-each (lambda (entry) (unless (string=? entry "info") (add! (string-append name "/" entry))))
+               (append others indexes)))]
+          [(not (file-exists? target))
+           (let ([temporary (format "~a.new-~a" target (gensym->unique-string (gensym)))])
+             (copy-tree! source temporary)
+             (rename-file temporary target))])))
+    ;; A commit whose parents the carried clone lacks is marked so here too,
+    ;; or it would be taken for damaged.
+    (let ([theirs (lines-of (string-append from "/shallow"))])
+      (unless (null? theirs)
+        (let* ([file (string-append to "/shallow")] [ours (lines-of file)])
+          (write-file-atomically! file
+            (apply string-append
+              (map (lambda (line) (string-append line "\n"))
+                (append ours (remp (lambda (line) (member line ours)) theirs)))))))))
+
+  (define (take-carried! path clone commit)
+    (let ([seed (carried clone)])
+      (when seed
+        (cond
+          [(not (cloned? path)) (make-repository! path (lambda (temporary) (copy-tree! seed temporary)))]
+          [(and (not (holds? path commit)) (holds? seed commit)) (add-carried! seed path)]))))
 
   ;; A fetch and a copy from the clone both hold its lock, so pruning
   ;; never deletes a clone being read.
-  (define (update-repository! who store url fetch? thunk)
-    (let ([path (repository-path store url)])
+  (define (call-with-clone store clone commit thunk)
+    (let ([path (clone-path store clone)])
       (make-folders! (path-parent path))
       (let ([lock (lock-file! (string-append path ".lock") 'exclusive)])
         (guard (c [#t (unlock-file! lock) (raise c)])
-          (cond
-            [(not (repository-present? store url))
-             (call-with-install-step "Fetching" "Fetched" (path-last (url-key url))
-               (lambda (step) (clone-repository! who store url)))]
-            [fetch?
-             (call-with-install-step "Updating" "Updated" (path-last (url-key url))
-               (lambda (step) (git who url "-C" path "fetch" "--quiet" "--prune" "--tags" "origin")))])
-          (let ([result (thunk)])
+          (take-carried! path clone commit)
+          (let ([result (thunk path)])
             (unlock-file! lock)
             result)))))
 
+  (define (seed-repository! store url commit)
+    (when (and (carried (full-clone url)) (not (holds? (repository-path store url) commit)))
+      (call-with-clone store (full-clone url) commit (lambda (path) (void)))))
+
+  (define (update-repository! who store url fetch? thunk)
+    (call-with-clone store (full-clone url) #f
+      (lambda (path)
+        (cond
+          [(not (repository-present? store url))
+           (call-with-install-step "Fetching" "Fetched" (path-last (url-key url))
+             (lambda (step)
+               (make-repository! path (lambda (temporary) (operate who url git-operations-clone! url temporary)))))]
+          [fetch?
+           (call-with-install-step "Updating" "Updated" (path-last (url-key url))
+             (lambda (step) (operate who url git-operations-fetch! path)))])
+        (thunk))))
+
+  ;; A submodule is wanted at one commit, so where no full clone has it, its
+  ;; history is not fetched: a vendored project's can take minutes.
+  (define (call-with-commit who store url commit thunk)
+    (unless (and (or (repository-present? store url) (carried (full-clone url)))
+                 (call-with-clone store (full-clone url) commit
+                   (lambda (path) (and (holds? path commit) (begin (thunk path) #t)))))
+      (call-with-clone store (commit-clone url) commit
+        (lambda (path)
+          (unless (holds? path commit)
+            (call-with-install-step "Fetching" "Fetched" (path-last (url-key url))
+              (lambda (step)
+                (let ([fetch! (lambda (path) (operate who url git-operations-fetch-commit! url path commit))])
+                  (if (cloned? path)
+                      (fetch! path)
+                      (make-repository! path fetch!)))))
+            (unless (holds? path commit)
+              (errorf who "commit ~a not found in ~a" commit url)))
+          (thunk path)))))
+
   (define (repository-commit store url revision)
-    (let-values ([(status output)
-                  (run-git (list "-C" (repository-path store url) "rev-parse" "--quiet" "--verify"
-                                 (string-append revision "^{commit}")))])
-      (and (eqv? status 0) (trimmed output))))
+    ((git-operations-resolve (ops)) (repository-path store url)
+      (string-append revision "^{commit}")))
 
   ;; A bare clone's HEAD names the default branch the remote had when it
   ;; was cloned.
@@ -125,49 +236,38 @@
     (repository-commit store url (if branch (string-append "refs/heads/" branch) "HEAD")))
 
   (define (repository-tree store url commit dir)
-    (let-values ([(status output)
-                  (run-git (list "-C" (repository-path store url) "rev-parse" "--quiet" "--verify"
-                                 (if dir (format "~a:~a" commit dir) (format "~a^{tree}" commit))))])
-      (and (eqv? status 0)
-           (let ([id (trimmed output)])
-             (and (git-succeeds? "-C" (repository-path store url) "cat-file" "-e" (string-append id "^{tree}")) id)))))
+    (let* ([resolve (git-operations-resolve (ops))]
+           [bare (repository-path store url)]
+           [id (resolve bare (if dir (format "~a:~a" commit dir) (format "~a^{tree}" commit)))])
+      (and id (resolve bare (string-append id "^{tree}")) id)))
 
   ;; A file read from the clone, so a plugin skipped on this system is
   ;; never taken out and built.
   (define (repository-file store url tree path)
-    (let ([bare (repository-path store url)] [object (format "~a:~a" tree path)])
-      (and (git-succeeds? "-C" bare "cat-file" "-e" object)
-           (git-output 'use-plugin url "-C" bare "cat-file" "blob" object))))
+    (operate 'use-plugin url git-operations-blob (repository-path store url) (format "~a:~a" tree path)))
 
   (define (repository-listing who store url commit extensions)
     (let ([trees (make-hashtable string-hash string=?)] [mains (make-hashtable string-hash string=?)])
       (for-each
-        (lambda (line)
-          (let* ([tab (let loop ([i 0]) (if (char=? (string-ref line i) #\tab) i (loop (fx+ i 1))))]
-                 [fields (string-split (substring line 0 tab) #\space)]
-                 [path (substring line (fx+ tab 1) (string-length line))]
-                 [parts (string-split path #\/)])
+        (lambda (entry)
+          (let* ([type (car entry)] [hash (cadr entry)]
+                 [parts (string-split (caddr entry) #\/)])
             (cond
-              [(and (fx= (length parts) 2) (string=? (cadr fields) "tree"))
-               (hashtable-set! trees (cadr parts) (caddr fields))]
+              [(and (fx= (length parts) 2) (eq? type 'tree))
+               (hashtable-set! trees (cadr parts) hash)]
               [(and (fx= (length parts) 4) (string=? (caddr parts) "src")
                     (member (cadddr parts) (map (lambda (extension) (string-append (cadr parts) extension)) extensions)))
                (hashtable-set! mains (cadr parts) #t)])))
-        (lines (git-output who url "-C" (repository-path store url) "ls-tree" "-r" "-t" "--full-tree" commit "--" "plugins")))
+        (operate who url git-operations-list-tree (repository-path store url) commit "plugins"))
       (filter values
         (map (lambda (name) (and (hashtable-contains? mains name) (cons (string->symbol name) (hashtable-ref trees name #f))))
              (vector->list (hashtable-keys trees))))))
 
   (define (commit-contains? store url ancestor commit)
-    (git-succeeds? "-C" (repository-path store url) "merge-base" "--is-ancestor" ancestor commit))
+    ((git-operations-ancestor? (ops)) (repository-path store url) ancestor commit))
 
   (define (folder-commits who store url commit dir)
-    (map (lambda (line)
-           (let ([space (let loop ([i 0]) (if (or (fx= i (string-length line)) (char=? (string-ref line i) #\space)) i (loop (fx+ i 1))))])
-             (cons (substring line 0 space)
-                   (if (fx< space (string-length line)) (substring line (fx+ space 1) (string-length line)) ""))))
-         (lines (apply git-output who url "-C" (repository-path store url) "log" "--format=%H %s" commit
-                  (if dir (list "--" dir) '())))))
+    (operate who url git-operations-log (repository-path store url) commit dir))
 
   ;;; Folders in the store
 
@@ -179,24 +279,38 @@
   ;; since another Tuna may have built or pruned the folder meanwhile.
   (define (built-mark folder) (string-append folder ".built"))
 
+  (define (fetched-mark folder) (string-append folder ".fetched"))
+
   (define (entry-built? folder) (file-exists? (built-mark folder)))
 
-  (define (use-entry! who folder fill!)
-    (make-folders! (path-parent folder))
-    (let loop ()
-      (let ([use (lock-file! (string-append folder ".lock") 'shared)])
-        (if (entry-built? folder)
-            use
-            (begin
-              (unlock-file! use)
-              (let ([build (lock-file! (string-append folder ".build.lock") 'exclusive)])
-                (guard (c [#t (delete-tree folder) (unlock-file! build) (raise c)])
-                  (unless (entry-built? folder)
-                    (delete-tree folder)
-                    (fill! folder)
-                    (write-file-atomically! (built-mark folder) "")))
-                (unlock-file! build))
-              (loop))))))
+  ;; With build!, what fill! got whole is kept while build! fails, so that
+  ;; the next try fetches nothing; build! is told whether it is such a try,
+  ;; in which the folder holds what the last one left.
+  (define use-entry!
+    (case-lambda
+      [(who folder fill!) (use-entry! who folder fill! #f)]
+      [(who folder fill! build!)
+       (make-folders! (path-parent folder))
+       (let loop ()
+         (let ([use (lock-file! (string-append folder ".lock") 'shared)])
+           (if (entry-built? folder)
+               use
+               (begin
+                 (unlock-file! use)
+                 (let ([build (lock-file! (string-append folder ".build.lock") 'exclusive)])
+                   (guard (c [#t (unlock-file! build) (raise c)])
+                     (unless (entry-built? folder)
+                       (let ([kept? (and build! (file-exists? (fetched-mark folder)) (file-directory? folder))])
+                         (unless kept?
+                           (delete-tree folder)
+                           (guard (c [#t (delete-tree folder) (raise c)])
+                             (fill! folder))
+                           (when build! (write-file-atomically! (fetched-mark folder) "")))
+                         (when build! (build! folder kept?))
+                         (write-file-atomically! (built-mark folder) "")
+                         (delete-file (fetched-mark folder) #f))))
+                   (unlock-file! build))
+                 (loop)))))]))
 
   (define (try-use-entry folder)
     (and (entry-built? folder)
@@ -220,6 +334,7 @@
                 (if use
                     (begin
                       (delete-file (built-mark folder) #f)
+                      (delete-file (fetched-mark folder) #f)
                       (delete-tree folder)
                       (clean! folder)
                       (unlock-file! use)
@@ -229,113 +344,72 @@
 
   ;;; Filling a folder
 
-  ;; A relative submodule address is relative to the address of the
-  ;; repository that names it.
-  (define (submodule-url url relative)
-    (if (or (string-prefix? "./" relative) (string-prefix? "../" relative))
-        (let loop ([base (let strip ([u url]) (if (string-suffix? "/" u) (strip (substring u 0 (fx- (string-length u) 1))) u))]
-                   [rest relative])
-          (cond
-            [(string-prefix? "./" rest) (loop base (substring rest 2 (string-length rest)))]
-            [(string-prefix? "../" rest)
-             (loop (let up ([i (fx- (string-length base) 1)])
-                     (cond
-                       [(fx< i 0) base]
-                       [(memv (string-ref base i) '(#\/ #\:)) (substring base 0 i)]
-                       [else (up (fx- i 1))]))
-                   (substring rest 3 (string-length rest)))]
-            [else (string-append base "/" rest)]))
-        relative))
+  (define (submodules who bare url commit)
+    (map (lambda (entry) (list (car entry) (submodule-url url (cadr entry))))
+         (operate who url git-operations-submodules bare commit)))
 
-  (define (submodules who store url commit)
-    (let ([bare (repository-path store url)])
-      (if (git-succeeds? "-C" bare "cat-file" "-e" (string-append commit ":.gitmodules"))
-          (let ([entries (map (lambda (line)
-                                (let ([space (let loop ([i 0]) (if (char=? (string-ref line i) #\space) i (loop (fx+ i 1))))])
-                                  (cons (substring line 0 space) (substring line (fx+ space 1) (string-length line)))))
-                              (lines (git-output who url "-C" bare "config" "--blob" (string-append commit ":.gitmodules")
-                                       "--get-regexp" "^submodule\\..*\\.(path|url)$")))])
-            (filter values
-              (map (lambda (entry)
-                     (let ([key (car entry)])
-                       (and (string-suffix? ".path" key)
-                            (let ([address (assoc (string-append (substring key 0 (fx- (string-length key) 5)) ".url") entries)])
-                              (and address (list (cdr entry) (submodule-url url (cdr address))))))))
-                   entries)))
-          '())))
+  ;; A submodule's files go where the .gitmodules says, which a repository
+  ;; may point anywhere: out of the folder by .., or through a link of the
+  ;; tree's own.
+  (define (folder-inside who url target inside)
+    (let loop ([folder target] [parts (string-split inside #\/)])
+      (if (null? parts)
+          folder
+          (let ([next (string-append folder "/" (car parts))])
+            (when (or (member (car parts) '("" "." "..")) (file-symbolic-link? next))
+              (errorf who "~a has a submodule at ~a, which leads out of its folder" url inside))
+            (loop next (cdr parts))))))
 
   ;; Only the plugin's folder is taken, with the submodules inside it and
-  ;; no others; git archive leaves submodules out, so each is taken from
+  ;; no others; an extract leaves submodules out, so each is taken from
   ;; its own clone at the commit the folder names.
+  (define (fill-from! who store bare url commit dir target)
+    (make-folders! target)
+    (operate who url git-operations-extract! bare (if dir (format "~a:~a" commit dir) commit) target)
+    (for-each
+      (lambda (submodule)
+        (let* ([path (car submodule)] [sub-url (cadr submodule)]
+               [inside (if dir (without-prefix (string-append dir "/") path) path)])
+          (when inside
+            (let ([folder (folder-inside who url target inside)]
+                  [sub-commit ((git-operations-resolve (ops)) bare (format "~a:~a" commit path))])
+              (unless sub-commit
+                (errorf who "~a has no submodule at ~a, which its .gitmodules names" url path))
+              (call-with-commit who store sub-url sub-commit
+                (lambda (sub-bare) (fill-from! who store sub-bare sub-url sub-commit #f folder)))))))
+      (submodules who bare url commit)))
+
   (define (fill-plugin-folder! who store url commit dir target)
-    (let ([bare (repository-path store url)] [archive (string-append target ".tar")])
-      (make-folders! target)
-      (guard (c [#t (delete-file archive #f) (raise c)])
-        (git who url "-C" bare "archive" "--format=tar" "-o" archive (if dir (format "~a:~a" commit dir) commit))
-        (let-values ([(status output) (run-program "tar" (list "-xf" archive "-C" target))])
-          (unless (eqv? status 0) (errorf who "tar failed for ~a: ~a" url output))))
-      (delete-file archive #f)
-      (for-each
-        (lambda (submodule)
-          (let* ([path (car submodule)] [sub-url (cadr submodule)]
-                 [inside (if dir (without-prefix (string-append dir "/") path) path)])
-            (when inside
-              (let ([sub-commit (trimmed (git-output who url "-C" bare "rev-parse" (format "~a:~a" commit path)))])
-                (update-repository! who store sub-url
-                  (not (and (repository-present? store sub-url) (repository-commit store sub-url sub-commit)))
-                  (lambda ()
-                    (unless (repository-commit store sub-url sub-commit)
-                      (errorf who "commit ~a not found in ~a" sub-commit sub-url))
-                    (fill-plugin-folder! who store sub-url sub-commit #f (string-append target "/" inside))))))))
-        (submodules who store url commit))))
+    (fill-from! who store (repository-path store url) url commit dir target))
 
   ;; A library keeps its own clone, since its build may run git, and takes
   ;; every submodule, since its C code comes in as submodules.
   (define (fill-library-folder! who store url commit target id)
-    (git who url "clone" "--quiet" "--no-checkout" (repository-path store url) target)
-    (git who url "-C" target "remote" "set-url" "origin" url)
-    (git who url "-C" target "checkout" "--quiet" "--detach" commit)
+    (operate who url git-operations-checkout! (repository-path store url) target url commit)
     (unless (null? (submodule-paths who url target))
       (call-with-install-step "Fetching" "Fetched" (format "~a submodules" id)
         (lambda (step) (fill-submodules! who url target id "" step)))))
+
+  ;; One that cannot be put back is fetched anew by the next try.
+  (define (restore-library-folder! who url folder commit)
+    (guard (c [#t (delete-file (fetched-mark folder) #f) (raise c)])
+      (operate who url git-operations-restore! folder commit)))
 
   ;; The checkout's gitlinks, not .gitmodules, as git's own update takes,
   ;; so a stale entry there is passed over.
   (define (submodule-paths who url folder)
     (if (file-exists? (string-append folder "/.gitmodules"))
-        (filter values
-          (map (lambda (line)
-                 (and (string-prefix? "160000 " line)
-                      (let ([tab (let loop ([i 0]) (if (char=? (string-ref line i) #\tab) i (loop (fx+ i 1))))])
-                        (substring line (fx+ tab 1) (string-length line)))))
-               (lines (git-output who url "-C" folder "ls-files" "--stage"))))
+        (operate who url git-operations-gitlinks folder)
         '()))
 
-  ;; Each submodule is fetched at its pinned commit alone, since a vendored
-  ;; project's history can take minutes. A remote may refuse a commit that
-  ;; no branch or tag ends at, as git's protocol lets it, so that submodule
-  ;; takes its full history instead; when nothing was cloned, the shallow
-  ;; fetch's own failure is the one to report. A clone can also fail after
-  ;; it began, so the remote is blamed only on git's message that the
-  ;; direct fetch of the commit failed; translated, that message is taken
-  ;; for any other failure.
   (define (fill-submodules! who url folder id prefix step)
     (for-each
       (lambda (path)
-        (let ([name (string-append prefix path)] [inside (string-append folder "/" path)])
+        (let ([name (string-append prefix path)])
           (install-step-note! step name)
-          (let-values ([(status output)
-                        (run-git (list "-C" folder "submodule" "--quiet" "update" "--init" "--depth" "1" "--" path))])
-            (unless (eqv? status 0)
-              (unless (file-exists? (string-append inside "/.git"))
-                (errorf who "git failed for ~a: ~a" url (let ([all (lines output)]) (if (null? all) "" (car (last-pair all))))))
-              (call-with-install-step "Fetching" "Fetched"
-                (format "~a ~a with its full history, as ~a" id name
-                  (if (exists (lambda (line) (string-suffix? "Direct fetching of that commit failed." line)) (lines output))
-                      "its remote refused a shallow fetch"
-                      "a shallow fetch failed"))
-                (lambda (full)
-                  (git who url "-C" inside "fetch" "--quiet" "--unshallow" "--tags" "origin" "+refs/heads/*:refs/remotes/origin/*")
-                  (git who url "-C" folder "submodule" "--quiet" "update" "--" path)))))
-          (fill-submodules! who url inside id (string-append name "/") step)))
+          (operate who url git-operations-submodule-update! folder path
+            (lambda (why fetch!)
+              (call-with-install-step "Fetching" "Fetched" (format "~a ~a with its full history, as ~a" id name why)
+                (lambda (full) (fetch!)))))
+          (fill-submodules! who url (string-append folder "/" path) id (string-append name "/") step)))
       (submodule-paths who url folder))))

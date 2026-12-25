@@ -107,7 +107,10 @@
     (putenv "GIT_SSH_COMMAND" script)
     (check (plugins-test:raised-message
              (lambda () (plugins:install! '(use-plugin sessioned (git "ssh://example.invalid/sessioned"))))))
-    (check-equal? "0 false force" (call-with-input-file report-file get-line))))
+    ;; A program without the git program speaks no ssh, so it runs none.
+    (if plugins-test:program-runs-git?
+        (check-equal? "0 false force" (call-with-input-file report-file get-line))
+        (check (not (file-exists? report-file))))))
 
 (test "a local plugin is its author's working tree, built only by tuna --install"
   (let ([home (plugins-test:scenario "local-build")] [folder (plugins-test:home-path "work" "epsilon")])
