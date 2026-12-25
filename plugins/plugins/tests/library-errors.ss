@@ -1,7 +1,7 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
-(define (lib-file name) (plugins-test:home-path ".config" "tuna" "lib" (string-append name ".sls")))
+(define (lib-file name) (plugins-test:home-path ".config" "example" "lib" (string-append name ".sls")))
 
 (define (raised form) (guard (c [(condition? c) c]) (plugins-test:at-repl form) #f))
 
@@ -23,7 +23,7 @@
     (check-equal? (list (lib-file "unknown-language") 1 3) (plugins-test:reported-position c))))
 
 (test "a compile warning raised twice, as Chez's source optimizer runs twice, is reported once, and the library loads"
-  (let ([reports (test-runner:reports-during (lambda () (plugins-test:load-configuration! '((import (tuna) (argument-count))))))])
+  (let ([reports (test-runner:reports-during (lambda () (plugins-test:load-configuration! '((import (kernel) (argument-count))))))])
     (check-equal? '(compile) (map condition-who reports))
     (check (warning? (car reports))))
   (check (plugins-test:at-repl '(procedure? h))))

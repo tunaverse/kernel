@@ -1,11 +1,11 @@
-#!tuna
+#!kernel
 (plugin plugins-test)
-(import (plugins) (plugins process) (test-runner))
+(import (kernel program) (plugins) (plugins process) (test-runner))
 
 (define (home-path . parts)
   (apply string-append (getenv "HOME") (map (lambda (part) (string-append "/" part)) parts)))
 
-(define (configuration-path) (home-path ".config" "tuna" "init.ss"))
+(define (configuration-path) (home-path ".config" program-name "init.ss"))
 
 (define (pause nanoseconds)
   (suspend
@@ -41,12 +41,12 @@
     (lambda (p) (for-each (lambda (form) (write form p) (newline p)) forms))))
 
 ;; One form per line, after the two lines that make the file the plugin.
-(define (module-text name forms) (format "#!tuna\n(plugin ~a)\n~a" name (forms-text forms)))
+(define (module-text name forms) (format "#!~a\n(plugin ~a)\n~a" program-name name (forms-text forms)))
 
 (define (write-module! root name forms)
   (write-file! (format "~a/~a~{/~a~}.sls" root (car name) (cdr name)) (module-text name forms)))
 
-(define (write-lib-module! name forms) (write-module! (home-path ".config" "tuna" "lib") name forms))
+(define (write-lib-module! name forms) (write-module! (home-path ".config" program-name "lib") name forms))
 
 ;; The test run's source gives the plugins a configuration's imports
 ;; reach, wherever it stands, so it goes after the forms and their line
@@ -115,7 +115,7 @@
 (define (git! folder . arguments)
   (let-values ([(status output)
                 (run-program "git"
-                  (append (list "-C" folder "-c" "user.name=Tuna" "-c" "user.email=tuna@example.org"
+                  (append (list "-C" folder "-c" "user.name=Example" "-c" "user.email=example@example.org"
                                 "-c" "commit.gpgsign=false" "-c" "protocol.file.allow=always")
                           arguments))])
     (unless (zero? status) (errorf 'plugins-test:git! "git ~s failed in ~a: ~a" arguments folder output))
@@ -163,7 +163,7 @@
         (substring s 0 end))))
 
 (define (short commit) (substring commit 0 7))
-;;; Scenarios: a Tuna of its own, in a home of its own
+;;; Scenarios: a process of its own, in a home of its own
 
 (define (scenario name)
   (let ([home (home-path "scenarios" name)])
@@ -173,7 +173,7 @@
 (define (scenario-file home . parts)
   (apply string-append home (map (lambda (part) (string-append "/" part)) parts)))
 
-(define (scenario-init home) (scenario-file home ".config" "tuna" "init.ss"))
+(define (scenario-init home) (scenario-file home ".config" program-name "init.ss"))
 
 (define (write-scenario-init! home forms) (write-file! (scenario-init home) (forms-text forms)))
 
@@ -186,7 +186,8 @@
 (define (scenario-environment home store extra)
   `(("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
     ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f)
-    ("TUNA_STORE" . ,(if (eq? store 'shared) (getenv "TUNA_STORE") store)) ("TUNA_COMPILED" . #f) ("TUNA_TESTS" . #f)
+    (,(program-variable "STORE") . ,(if (eq? store 'shared) (getenv (program-variable "STORE")) store))
+    (,(program-variable "COMPILED") . #f) (,(program-variable "TESTS") . #f)
     ,@extra))
 
 (define (scenario-command home arguments store extra) (program-command (car (command-line)) home arguments store extra))
@@ -227,15 +228,15 @@
     (when (file-exists? result) (delete-file result))
     (write-scenario-init! home
       `(,@forms (call-with-output-file ,result (lambda (p) (write (list ,@results) p)) 'replace) (exit)))
-    (let ([status (system (program-command (string-append bin "/tuna") home '() #f extra))])
+    (let ([status (system (program-command (string-append bin "/" program-name) home '() #f extra))])
       (values status
               (and (file-exists? result) (call-with-input-file result read))
               (%text-of (string-append home "/tmp/errors"))))))
 
 (define (start-program-in-background bin home arguments)
-  (system (format "(~a) &" (program-command (string-append bin "/tuna") home arguments #f '()))))
+  (system (format "(~a) &" (program-command (string-append bin "/" program-name) home arguments #f '()))))
 
-;; What a Tuna started in the home prints at a terminal. script is given
+;; What a process started in the home prints at a terminal. script is given
 ;; its command in a different way on each system.
 (define (terminal-text home arguments)
   (let* ([file (scenario-file home "tmp" "terminal")] [environment (scenario-environment home #f '())]
@@ -250,7 +251,7 @@
               (shell-quote file)))
     (%text-of file)))
 
-;; Starts Tuna in the home without waiting for it.
+;; Starts Example in the home without waiting for it.
 (define (start-scenario-in-background home store)
   (system (format "(~a) &" (scenario-command home '() store '()))))
 
@@ -259,7 +260,7 @@
     (if (eof-object? text) "" text)))
 
 ;; A configuration's forms, then forms that write what they find to the
-;; home's result file, then an exit; the Tuna's status, its result and
+;; home's result file, then an exit; the Example's status, its result and
 ;; its standard error.
 (define start-scenario
   (case-lambda
@@ -280,7 +281,7 @@
               errors))))
 
 (define (store-path home . parts)
-  (apply scenario-file home ".local" "share" "tuna" "store" parts))
+  (apply scenario-file home ".local" "share" program-name "store" parts))
 
 (define (folders-in path)
   (if (file-directory? path)

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (start-test) (plugins process) (plugins files))
+#!kernel
+(import (kernel) (test) (test-runner) (start-test) (plugins process) (plugins files))
 
 (define (home-path name) (string-append (getenv "HOME") "/" name))
 
@@ -8,7 +8,7 @@
     (mkdir home)
     home))
 
-(define installed (path-parent (start-test:tuna)))
+(define installed (path-parent (start-test:example)))
 
 (define (shell . arguments)
   (let-values ([(status output) (run-program (car arguments) (cdr arguments))])
@@ -40,7 +40,7 @@
     [(bin home) (help-output bin home '())]
     [(bin home flags)
      (let-values ([(status output errors)
-                   (start-test:run (string-append bin "/tuna") home (append flags '("--help")) '())])
+                   (start-test:run (string-append bin "/example") home (append flags '("--help")) '())])
        (check-equal? 0 status)
        (check-equal? "" errors)
        output)]))
@@ -54,7 +54,7 @@
          (or (string-prefix? part (substring s i (string-length s))) (loop (+ i 1))))))
 
 (define (printing text source)
-  (let* ([imports "(import (chezscheme))\n"] [n (string-length imports)])
+  (let* ([imports (if (string-contains? source "(import (chezscheme) (kernel program))\n") "(import (chezscheme) (kernel program))\n" "(import (chezscheme))\n")] [n (string-length imports)])
     (let find ([i 0])
       (if (string-prefix? imports (substring source i (string-length source)))
           (string-append (substring source 0 (+ i n))
@@ -62,9 +62,9 @@
             (substring source (+ i n) (string-length source)))
           (find (+ i 1))))))
 
-(test "Tunas started at once in an empty home all start, and compile nothing"
+(test "processes started at once in an empty home all start, and compile nothing"
   (let* ([home (empty-home "at-once")] [before (objects installed)]
-         [runs (map (lambda (i) (start-test:start (start-test:tuna) home '("--help") '())) (iota 4))])
+         [runs (map (lambda (i) (start-test:start (start-test:example) home '("--help") '())) (iota 4))])
     (for-each start-test:close-input! runs)
     (for-each
       (lambda (r)
@@ -75,8 +75,8 @@
     (check-equal? '() (files-under home))
     (check-equal? before (objects installed))))
 
-(test "an object that a killed Tuna left half written in the cache is not loaded"
-  (let* ([home (empty-home "half-written")] [folder (string-append home "/.cache/tuna/library/plugins/plugins")])
+(test "an object that a killed Example left half written in the cache is not loaded"
+  (let* ([home (empty-home "half-written")] [folder (string-append home "/.cache/example/library/plugins/plugins")])
     (make-folders! folder)
     (let ([whole (call-with-port (open-file-input-port (string-append installed "/plugins-cache/test-runner/test-runner.so"))
                    get-bytevector-all)])
@@ -124,7 +124,7 @@
 (test "with no start beside the program, as in the middle of an update, it says so, ends with status 1 and makes no folder"
   (let ([home (empty-home "gone")] [bin (copy-program! "without")])
     (shell "rm" "-r" (string-append bin "/plugins") (string-append bin "/plugins-cache"))
-    (let-values ([(status output errors) (start-test:run (string-append bin "/tuna") home '("--help") '())])
+    (let-values ([(status output errors) (start-test:run (string-append bin "/example") home '("--help") '())])
       (check-equal? 1 status)
       (check-equal? "" output)
       (check-equal? "! load-module!: not a module with irritant (start)\n" errors))

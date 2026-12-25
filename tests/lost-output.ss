@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (start-test) (only (plugins process) shell-quote))
+#!kernel
+(import (kernel) (test) (test-runner) (start-test) (only (plugins process) shell-quote))
 
 (define (file home name) (string-append home "/" name))
 
@@ -10,19 +10,19 @@
 (define (home name . forms)
   (let ([home (string-append (getenv "HOME") "/" name)])
     (test-runner:make-home! home)
-    (call-with-output-file (file home ".config/tuna/init.ss")
-      (lambda (p) (for-each (lambda (form) (write form p) (newline p)) (cons '(import (tuna)) forms)))
+    (call-with-output-file (file home ".config/example/init.ss")
+      (lambda (p) (for-each (lambda (form) (write form p) (newline p)) (cons '(import (kernel)) forms)))
       'replace)
     home))
 
-;; The reader closes the pipe before Tuna starts, so no write is taken.
+;; The reader closes the pipe before Example starts, so no write is taken.
 (define (to-closed-pipe command)
   (string-append "{ while [ ! -e closed ]; do sleep 0.1; done; " command "; echo $? > status; } | { exec <&-; : > closed; }"))
 
 (define (redirected redirection)
   (lambda (command) (string-append command " " redirection "; echo $? > status")))
 
-;; A Tuna that never ends is one of the script's descendants, so the
+;; A process that never ends is one of the script's descendants, so the
 ;; script's own limit ends it.
 (define (start-with home script arguments)
   (start-test:start "/bin/sh" home
@@ -30,7 +30,7 @@
       (test-runner:time-limited-script
         (string-append "sh -c "
           (shell-quote (string-append "cd " (shell-quote home) "; "
-                         (script (apply string-append (shell-quote (start-test:tuna))
+                         (script (apply string-append (shell-quote (start-test:example))
                                    (map (lambda (a) (string-append " " (shell-quote a))) arguments))))))
         20 (file home "timed-out")))
     '()))
@@ -65,7 +65,7 @@
   (lambda (kind)
     (define name (list->string (map (lambda (c) (if (char=? c #\space) #\- c)) (string->list (car kind)))))
 
-    (test (string-append "with " (car kind) ", output left for the exit to write ends Tuna with status 1 and one report")
+    (test (string-append "with " (car kind) ", output left for the exit to write ends Example with status 1 and one report")
       (let ([result (run-with (home name '(display "text") '(exit)) (cdr kind) '())])
         (check-equal? 1 (car result))
         (check (one-failure? (cadr result)))))
@@ -85,12 +85,12 @@
         (check (contains? "5 is not a pair" errors)))))
   unwritable)
 
-(test "with standard error closed, Tuna ends with the status it was given, and standard output is whole"
+(test "with standard error closed, Example ends with the status it was given, and standard output is whole"
   (let ([home (home "no-error" '(car 5) '(display "text") '(exit))])
     (check-equal? '(0 "") (run-with home (redirected "2>&- > output") '()))
     (check-equal? "text\n" (read-text (file home "output")))))
 
-(test "with both closed, Tuna ends at once and quietly, with status 1"
+(test "with both closed, Example ends at once and quietly, with status 1"
   (check-equal? '(1 "") (run-with (home "neither" '(display "text") '(car 5) '(exit)) (redirected ">&- 2>&-") '())))
 
 (test "a restart with a closed pipe starts again"
@@ -100,7 +100,7 @@
                 '(if (file-exists? marker) (exit 4) (begin (call-with-output-file marker (lambda (p) (void))) (restart))))])
     (check-equal? 4 (car (run-with home to-closed-pipe '())))))
 
-(test "a Tuna whose reader has gone goes on reporting from tasks and threads, and SIGTERM ends it"
+(test "a process whose reader has gone goes on reporting from tasks and threads, and SIGTERM ends it"
   (let* ([home (home "running"
                  '(define (note! name value)
                     (call-with-output-file (string-append (getenv "HOME") "/" name) (lambda (p) (write value p)) 'replace))

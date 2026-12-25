@@ -1,6 +1,6 @@
-#!tuna
+#!kernel
 (plugin (exit log))
-;; A file, since what is noted while Tuna exits must outlive the process.
+;; A file, since what is noted while Example exits must outlive the process.
 (define (note! text)
   (call-with-output-file (string-append (getenv "HOME") "/events")
     (lambda (p) (put-string p text) (newline p))

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
 (define library-commit
   (plugins-test:commit! "chez-compiled"
@@ -8,13 +8,13 @@
           (cons "src/compiled.sls" "(library (compiled) (export compiled) (import (chezscheme)) (define (compiled) 'compiled))\n"))))
 
 (plugins-test:commit! "uses-compiled"
-  (list (cons "tuna.manifest"
+  (list (cons "kernel.manifest"
               (plugins-test:forms-text
                 `((library chez-compiled (git ,(plugins-test:remote-url "chez-compiled")) (commit ,library-commit)
                     (library-directories ("src" . "build/obj/src")) (build "make" "compiled")))))
         (cons "src/uses-compiled.sls" (plugins-test:module-text 'uses-compiled '((import (compiled)) (define (name) (compiled)))))))
 
-(define forms `((import (tuna)) (use-plugin uses-compiled (git ,(plugins-test:remote-url "uses-compiled"))) (uses-compiled:name)))
+(define forms `((import (kernel)) (use-plugin uses-compiled (git ,(plugins-test:remote-url "uses-compiled"))) (uses-compiled:name)))
 
 (define built-with
   (plugins-test:string-trim (plugins-test:read-file (string-append (path-parent (car (command-line))) "/c-compiler"))))
@@ -27,7 +27,7 @@
 (plugins-test:write-file! (string-append other "/cc") "#!/bin/sh\necho \"ld: library not found\" >&2\nexit 1\n")
 (chmod (string-append other "/cc") #o755)
 
-(test "plugins:c-compiler is the compiler CC names, else the one make exe built Tuna with"
+(test "plugins:c-compiler is the compiler CC names, else the one make exe built Example with"
   (let ([before (or (getenv "CC") "")])
     (putenv "CC" "")
     (check-equal? built-with (plugins:c-compiler))
@@ -35,7 +35,7 @@
     (check-equal? "/given/cc" (plugins:c-compiler))
     (putenv "CC" before)))
 
-(test "with CC unset, a library's build is given as CC the compiler Tuna was built with"
+(test "with CC unset, a library's build is given as CC the compiler Example was built with"
   (let ([home (plugins-test:scenario "c-compiler-unset")])
     (let-values ([(status result errors) (plugins-test:start-scenario home forms '((uses-compiled:name)) #f '(("CC" . #f)))])
       (check-equal? '(compiled) result)

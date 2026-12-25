@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define adder-commits (plugins-test/remotes:commits "chez-adder"))
 (define libraries-folder (string-append (plugins:store) "/libraries"))
@@ -9,7 +9,7 @@
   (test-runner:reports-during
     (lambda ()
       (plugins-test:load-configuration!
-        `((import (tuna))
+        `((import (kernel))
           (use-plugin sum (git ,(plugins-test/remotes:url "sum")))
           (use-plugin total (git ,(plugins-test/remotes:url "total"))))))))
 
@@ -20,11 +20,11 @@
   (check-equal? 5 (plugins-test:at-repl '(begin (import (adder)) (adder-sum 2 3))))
   (check (file-exists? (string-append libraries-folder "/chez-adder/" (caddr adder-commits) ".built"))))
 
-(test "a library's build runs in its folder with SCHEME set to Tuna's own Chez, and Chez compiles it into the configuration's compiled folder, never into the library's"
+(test "a library's build runs in its folder with SCHEME set to Example's own Chez, and Chez compiles it into the configuration's compiled folder, never into the library's"
   (check-equal? (scheme-version) (plugins-test:at-repl 'adder-built-with))
   (check-equal? '() (filter (lambda (f) (plugins-test:contains? f ".so")) (plugins-test:files-under (string-append libraries-folder "/chez-adder/" (caddr adder-commits)))))
   (check (exists (lambda (f) (plugins-test:contains? f (format "/libraries/chez-adder/~a/build/obj/src/adder.so" (caddr adder-commits))))
-                 (plugins-test:files-under (getenv "TUNA_COMPILED")))))
+                 (plugins-test:files-under (getenv "EXAMPLE_COMPILED")))))
 
 (test "when no commit asked for descends from all the others the library is refused, naming the line to add, and the loaded library stays"
   (check-equal?
@@ -36,7 +36,7 @@
 (test "a line typed at the REPL wins over every plugin's, each it replaces reported, and a loaded library's new line waits for the next start"
   (check-equal? '("the REPL's line for library chez-adder replaces that of plugin sum"
                   "the REPL's line for library chez-adder replaces that of plugin total"
-                  "library chez-adder is loaded, so its new line takes effect when Tuna starts again")
+                  "library chez-adder is loaded, so its new line takes effect when Example starts again")
     (warnings-during (lambda () (plugins-test:at-repl `(library chez-adder (commit ,(plugins-test:short (cadr adder-commits))))))))
   (check-equal? "3" (plugins-test:at-repl '(adder-version))))
 

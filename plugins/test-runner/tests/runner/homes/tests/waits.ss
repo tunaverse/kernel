@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner))
+#!kernel
+(import (kernel) (test) (test-runner))
 
 (test "the other file's home is deleted while this file still runs"
   (let ([file (getenv "ENDED_HOME")])

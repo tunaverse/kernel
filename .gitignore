@@ -1,2 +1,4 @@
 /build/
-/src/tuna/version.txt
+/src/kernel/origin.txt
+/src/kernel/program.txt
+/src/kernel/version.txt

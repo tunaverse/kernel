@@ -56,7 +56,7 @@ jobs:
         id: chez
         uses: jaybonthius/setup-chez-scheme@v1
       # As Nix's GCC first on a user's PATH, which does not search the
-      # macOS SDK, so every C build Tuna runs must take Apple's compiler.
+      # macOS SDK, so every C build the program runs must take Apple's compiler.
       - name: A cc first on PATH that links nothing
         if: runner.os == 'macOS'
         run: |
@@ -81,7 +81,7 @@ jobs:
           limit-access-to-actor: true
           wait-timeout-minutes: 15
 
-  # The oldest glibc Tuna supports. make exe runs with only the core line
+  # The oldest glibc the program supports. make exe runs with only the core line
   # installed, so it shows that line is enough. The carried plugins' tests
   # run on the native legs only: in a container they would test the
   # container.
@@ -100,7 +100,7 @@ jobs:
       - name: Core line
         run: |
           dnf -y install gcc make binutils ncurses-devel
-          echo "TUNA_STORE=$HOME/store" >> "$GITHUB_ENV"
+          echo "EXAMPLE_STORE=$HOME/store" >> "$GITHUB_ENV"
           # The workspace belongs to the host's runner user, not to the
           # container's root, and git refuses a repository another user
           # owns.
@@ -136,7 +136,7 @@ jobs:
         run: |
           useradd -m tester
           chmod a+rx "$HOME"
-          mkdir -p "$TUNA_STORE"
-          chown -R tester "$GITHUB_WORKSPACE" "$TUNA_STORE"
+          mkdir -p "$EXAMPLE_STORE"
+          chown -R tester "$GITHUB_WORKSPACE" "$EXAMPLE_STORE"
       - name: Core tests
         run: runuser -u tester -- make test-core SCHEME="$HOME/chez/bin/scheme"

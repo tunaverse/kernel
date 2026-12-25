@@ -123,7 +123,7 @@
              (errorf who "~a; add a line (library ~a ...) with the clauses to use to init.ss"
                (requesters-text id key others) id)])))
       (when (and own (not (library-line-source? (car own))) (null? others))
-        (errorf who "the line for library ~a has no source: give it a git or local clause, or let a plugin's tuna.manifest name it" id))
+        (errorf who "the line for library ~a has no source: give it a git or local clause, or let a plugin's manifest name it" id))
       (let ([line
              `(library ,id
                 ,@(cond

@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test))
 
 (define (doubled-slash? s)

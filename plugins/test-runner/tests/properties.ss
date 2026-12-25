@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (property))
+#!kernel
+(import (kernel) (test) (property))
 
 (test "a test file can state properties"
   (check-property ([xs (list-of (integer-in 0 9) 0 9)])

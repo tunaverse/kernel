@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
 (define spell-root (plugins-test:home-path "src" "spell" "src"))
 
@@ -25,7 +25,7 @@
 (define config-notes '(spell-config (internal "found a" macro "word") (hook "B") (after "found b in en-GB" "X")))
 
 (plugins-test:load-configuration!
-  '((import (tuna) (plugins-test))
+  '((import (kernel) (plugins-test))
     (use-plugin spell (local "~/src/spell")
       (config
         (plugins-test:note! 'spell-config)
@@ -79,12 +79,12 @@
 (test "a line that raises is reported once with its line, its config forms do not run, and each failing config form of a line that loads is reported with its line"
   (plugins-test:write-module! (plugins-test:home-path "src" "broken" "src") '(broken)
     '((define (level) 1) (car '())))
-  (plugins-test:write-file! (plugins-test:home-path "src" "nothere" "src" "other.sls") "#!tuna\n(plugin other)\n(define (x) 1)\n")
+  (plugins-test:write-file! (plugins-test:home-path "src" "nothere" "src" "other.sls") "#!kernel\n(plugin other)\n(define (x) 1)\n")
   (plugins-test:at-repl '(spell:unset-language!))
-  (plugins-test:commit! "dict" '(("src/dict.sls" . "#!tuna\n(plugin dict)\n(define (words) '(\"a\" \"b\"))\n")))
+  (plugins-test:commit! "dict" '(("src/dict.sls" . "#!kernel\n(plugin dict)\n(define (words) '(\"a\" \"b\"))\n")))
   (plugins-test:write-file! (plugins-test:configuration-path)
     (string-append
-      "(import (tuna) (plugins-test))\n"
+      "(import (kernel) (plugins-test))\n"
       "(use-plugin nothere (local \"~/src/nothere\") (config (plugins-test:note! 'nothere)))\n"
       "(use-plugin dict (git \"" (plugins-test:remote-url "dict") "\") (commit \"0000000\") (config (plugins-test:note! 'dict)))\n"
       "(use-plugin broken (local \"~/src/broken\") (config (broken:level) (plugins-test:note! 'broken)))\n"

@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (plugin counter)
 (define %count 0)
 (define (%spell n) "none")

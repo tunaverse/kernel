@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins-test))
 
 (define root (plugins-test:remote-folder "affected"))
 
@@ -20,7 +20,7 @@
           (plugins-test:plugin-file "aside" '((define (v) 1)))
           (cons "plugins/aside/tests/aside.ss" "(import (aside))\n")
           (cons "plugins/aside/notes.txt" "notes\n")
-          (cons "tests/kernel.ss" "(import (tuna))\n")
+          (cons "tests/kernel.ss" "(import (kernel))\n")
           (cons "README.md" "affected\n"))))
 
 (define plugin-paths (map (lambda (name) (string-append root "/plugins/" name)) '("aside" "helped" "launcher" "low" "mid" "top")))

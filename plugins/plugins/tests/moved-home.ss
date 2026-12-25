@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins-test))
+#!kernel
+(import (kernel) (test) (plugins-test))
 
 (define (who-module folder name)
   (plugins-test:write-module! (string-append folder "/plugins/" (symbol->string name) "/src") (list name) '((define (who) 'here))))
@@ -13,7 +13,7 @@
   `((source inside (local "~/work"))
     (source outside (local ,outside))
     (use-plugin cloned (git "~/repository"))
-    (import (tuna) (plugins) (within) (beyond) (cloned) (mine))))
+    (import (kernel) (plugins) (within) (beyond) (cloned) (mine))))
 
 (define asked
   '((map plugins:module-source '((within) (beyond) (cloned) (mine) (plugins)))))
@@ -27,13 +27,13 @@
 (test "what names a module's source, under which its saved data is filed, stays when the home folder moves"
   (let ([before (home "before")] [after (plugins-test:home-path "scenarios" "after")])
     (who-module (string-append before "/work") 'within)
-    (plugins-test:write-module! (plugins-test:scenario-file before ".config" "tuna" "lib") '(mine) '((define (who) 'here)))
+    (plugins-test:write-module! (plugins-test:scenario-file before ".config" "example" "lib") '(mine) '((define (who) 'here)))
     (plugins-test:write-module! (string-append before "/repository/src") '(cloned) '((define (who) 'here)))
     (plugins-test:git! (string-append before "/repository") "init" "-q" "-b" "main")
     (plugins-test:git! (string-append before "/repository") "add" "-A")
     (plugins-test:git! (string-append before "/repository") "commit" "-q" "-m" "commit")
     (let ([names (ask before)])
-      (check-equal? (list "~/work" outside "~/repository" 'user 'tuna) names)
+      (check-equal? (list "~/work" outside "~/repository" 'user 'example) names)
       (rename-file before after)
       (check-equal? names (ask after)))))
 
@@ -44,18 +44,18 @@
     (system (format "ln -s ~a ~a" true linked))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario linked
-                    `((source given (local "~/work")) (source resolved (local ,(string-append true "/other"))) (import (tuna) (plugins) (within) (beyond)))
+                    `((source given (local "~/work")) (source resolved (local ,(string-append true "/other"))) (import (kernel) (plugins) (within) (beyond)))
                     '((map plugins:module-source '((within) (beyond)))))])
       (check-equal? "" errors)
       (check-equal? '(("~/work" "~/other")) result))))
 
-(test "Tuna writes under the folders the XDG variables name, and nothing under HOME"
+(test "Example writes under the folders the XDG variables name, and nothing under HOME"
   (let* ([home (home "elsewhere")] [given (plugins-test:home-path "given")]
          [commit (plugins-test:commit! "set" (list (plugins-test:plugin-file "alpha" '((define (who) "a1")))))])
     (define (in name) (string-append given "/" name))
-    (plugins-test:write-file! (in "config/tuna/init.ss")
+    (plugins-test:write-file! (in "config/example/init.ss")
       (plugins-test:forms-text
-        `((source set (git ,(plugins-test:remote-url "set")) (commit ,commit)) (import (tuna) (alpha))
+        `((source set (git ,(plugins-test:remote-url "set")) (commit ,commit)) (import (kernel) (alpha))
           (call-with-output-file ,(in "result") (lambda (p) (write (alpha:who) p)))
           (exit))))
     (let-values ([(status output errors)

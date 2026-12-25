@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins-test))
 
 (define (start home forms results)
   (let-values ([(status result errors) (plugins-test:start-scenario home forms results)])
@@ -20,7 +20,7 @@
 
 (test "at start, plugins only imported, by the configuration or by one another, come from the sources with no line"
   (check-equal? '((first second third) #f)
-    (start (plugins-test:scenario "imported") `((source imports (local ,folder)) (import (tuna) (first)))
+    (start (plugins-test:scenario "imported") `((source imports (local ,folder)) (import (kernel) (first)))
       '((filter (lambda (name) (memq name (plugins:installed))) '(first second third)) (and (memq 'lone (plugins:installed)) #t)))))
 
 (test "a module typed at the REPL installs the plugins its import reaches, and loads them"
@@ -43,13 +43,13 @@
     `((library chez-pinned (git ,(plugins-test:remote-url "chez-pinned")) (commit ,commit) (library-directories ("src" . "build/obj/src")) (build)))))
 
 (plugins-test:commit! "pins"
-  (list (cons "plugins/early/tuna.manifest" (manifest l1))
+  (list (cons "plugins/early/kernel.manifest" (manifest l1))
         (plugins-test:plugin-file "early" '((import (pinned)) (define (seen) (version))))
-        (cons "plugins/late/tuna.manifest" (manifest l2))
+        (cons "plugins/late/kernel.manifest" (manifest l2))
         (plugins-test:plugin-file "late" '((import (pinned)) (define (seen) (version))))))
 
 (test "the whole configuration is walked before its first form runs, so a later form's imported plugin's newer library pin wins, with no warning"
   (check-equal? '(2 2)
     (start (plugins-test:scenario "pins")
-      `((source pins (git ,(plugins-test:remote-url "pins"))) (import (tuna)) (use-plugin early) (import (late)))
+      `((source pins (git ,(plugins-test:remote-url "pins"))) (import (kernel)) (use-plugin early) (import (late)))
       '((early:seen) (late:seen)))))

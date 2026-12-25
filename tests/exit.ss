@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (start-test))
+#!kernel
+(import (kernel) (test) (test-runner) (start-test))
 
 (define (read-lines file)
   (if (file-exists? file)
@@ -7,9 +7,9 @@
         (lambda (p) (let loop () (let ([line (get-line p)]) (if (eof-object? line) '() (cons line (loop)))))))
       '()))
 
-;; Each configuration in exit/ exits its own Tuna. It notes its exit actions and
+;; Each configuration in exit/ exits its own process. It notes its exit actions and
 ;; reports in the home's events file, so what the exit did is that file
-;; and the program's status, and anything else Tuna reports fails the test
+;; and the program's status, and anything else Example reports fails the test
 ;; through standard error.
 (define (exit-run name)
   (let ([home (string-append (getenv "HOME") "/" name)])
@@ -35,7 +35,7 @@
     (check-equal? 0 status)
     (check-equal? (cons "leaving the task" actions) events)))
 
-(test "an after-thunk's raise while exit leaves its task is reported, and Tuna still exits"
+(test "an after-thunk's raise while exit leaves its task is reported, and Example still exits"
   (let-values ([(status events) (exit-run "raise")])
     (check-equal? 0 status)
     (check-equal? (cons "reported car" actions) events)))
@@ -45,7 +45,7 @@
     (check-equal? 0 status)
     (check-equal? (append '("reported car" "leaving the task") actions) events)))
 
-(test "in a procedure the configuration calls, that raise is reported once and Tuna exits"
+(test "in a procedure the configuration calls, that raise is reported once and Example exits"
   (let-values ([(status events) (exit-run "procedure")])
     (check-equal? 0 status)
     (check-equal? (cons "reported car" actions) events)))
@@ -80,7 +80,7 @@
     (check-equal? 0 status)
     (check-equal? (cons "exit returned" actions) events)))
 
-(test "a raise from an after-thunk of Chez's own dynamic-wind can be handled, and Tuna exits once the task ends"
+(test "a raise from an after-thunk of Chez's own dynamic-wind can be handled, and Example exits once the task ends"
   (let-values ([(status events) (exit-run "chez-winder")])
     (check-equal? 0 status)
     (check-equal? (append '("handler ran" "the task goes on" "after a pause") actions) events)))
@@ -115,29 +115,36 @@
 (define (interrupted-run name held)
   (let ([home (string-append (getenv "HOME") "/" name)])
     (test-runner:make-home! home (string-append "exit/" name ".ss"))
-    (let ([r (start-test:start (start-test:tuna) home '() '())])
+    (let ([r (start-test:start (start-test:example) home '() '())])
       (test-runner:wait-until (lambda () (member held (read-lines (string-append home "/events")))))
       (start-test:signal! r 'int)
       (let-values ([(status output errors) (start-test:wait r)])
         (check-equal? "" errors)
         (values status (read-lines (string-append home "/events")))))))
 
-(test "a Ctrl-C stops a batch-ended that holds the exit up in a pause, and Tuna exits"
+(test "a Ctrl-C stops a batch-ended that holds the exit up in a pause, and Example exits"
   (let-values ([(status events) (interrupted-run "batch-stuck" "batch-ended waits")])
     (check-equal? 0 status)
     (check-equal? (cons "batch-ended waits" actions) events)))
 
-(test "a Ctrl-C stops a batch-ended that holds the exit up on the main thread, and Tuna exits"
+(test "a Ctrl-C stops a batch-ended that holds the exit up on the main thread, and Example exits"
   (let-values ([(status events) (interrupted-run "batch-spin" "batch-ended spins")])
     (check-equal? 0 status)
     (check-equal? (cons "batch-ended spins" actions) events)))
 
-(test "a Ctrl-C stops again a stopped task whose after-thunk holds the exit up, and Tuna exits"
+(test "a Ctrl-C stops again a stopped task whose after-thunk holds the exit up, and Example exits"
   (let-values ([(status events) (interrupted-run "winder-stuck" "after-thunk waits")])
     (check-equal? 0 status)
     (check-equal? (cons "after-thunk waits" actions) events)))
 
-(test "a Ctrl-C stops again a thread's task that exit stopped and whose after-thunk holds the exit up, and Tuna exits"
+(test "a Ctrl-C stops again a thread's task that exit stopped and whose after-thunk holds the exit up, and Example exits"
   (let-values ([(status events) (interrupted-run "thread-winder-stuck" "thread's after-thunk waits")])
     (check-equal? 0 status)
     (check-equal? (append actions '("thread's after-thunk waits")) events)))
+
+(test "a thread that waits in C, where no stop reaches it, holds exit up for 5 s at most"
+  (let*-values ([(started) (current-time 'time-monotonic)] [(status events) (exit-run "thread-in-c")]
+                [(took) (time-second (time-difference (current-time 'time-monotonic) started))])
+    (check-equal? 0 status)
+    (check-equal? actions events)
+    (check (<= 5 took 30))))

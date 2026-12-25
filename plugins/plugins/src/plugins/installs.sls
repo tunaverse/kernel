@@ -12,10 +12,10 @@
     library-files
     library-file?
     strip-extension
-    tuna-file?
+    kernel-file?
     reserved-library-name?)
-  (import (chezscheme) (plugins process) (plugins files) (plugins steps)
-          (only (tuna) current-task fork-task join-task make-cancelled cancelled?))
+  (import (chezscheme) (kernel program) (plugins process) (plugins files) (plugins steps)
+          (only (kernel) current-task fork-task join-task make-cancelled cancelled?))
 
   (define (delete-tree path)
     (cond
@@ -69,7 +69,7 @@
       (if (null? lines) "" (car lines))))
 
   ;; While an install runs the main thread waits for git, so neither git
-  ;; nor ssh may wait for an answer on Tuna's terminal: ssh reads the
+  ;; nor ssh may wait for an answer on the program's terminal: ssh reads the
   ;; terminal itself, not its input, and fails at once when its asking
   ;; program is told to be false.
   (define no-prompts '("GIT_TERMINAL_PROMPT=0" "SSH_ASKPASS=false" "SSH_ASKPASS_REQUIRE=force"))
@@ -93,14 +93,14 @@
       (cond
         [(and given (not (string=? given ""))) given]
         [(file-exists? file) (call-with-input-file file get-line)]
-        [else (errorf 'plugins:c-compiler "~a is missing; build Tuna with make exe" file)])))
+        [else (errorf 'plugins:c-compiler "~a is missing; build ~a with make exe" file program-title)])))
 
   ;; The build runs in a process of its own, so one that crashes, loops,
-  ;; exits or changes its directory leaves Tuna running; git and ssh in it
-  ;; ask nothing, as for Tuna's own git. It is no part of a make that may
-  ;; have started Tuna, so it must not join that make's job server; and a
-  ;; makefile's $(SCHEME) is Tuna's own Chez. Its $(CC), unless the user
-  ;; set CC, is the compiler Tuna was built with, since the cc first on
+  ;; exits or changes its directory leaves the program running; git and ssh in it
+  ;; ask nothing, as for the program's own git. It is no part of a make that may
+  ;; have started the program, so it must not join that make's job server; and a
+  ;; makefile's $(SCHEME) is the program's own Chez. Its $(CC), unless the user
+  ;; set CC, is the compiler the program was built with, since the cc first on
   ;; PATH may be one that cannot build for this system, as Nix's GCC on
   ;; macOS.
   (define (run-build! who kind id root command program log)
@@ -130,7 +130,7 @@
   ;; Git and builds block, so a task runs them on a thread of its own and
   ;; pauses, and the main thread goes on. A cancel ends the waiting task
   ;; while the thread finishes, so what the thunk returns may be dropped: a
-  ;; lock it takes is released inside it, unless it is one held until Tuna
+  ;; lock it takes is released inside it, unless it is one held until the program
   ;; exits. Code that cannot pause, such as code outside a task, waits.
   (define (call-off-main thunk)
     (if (not (current-task))
@@ -178,9 +178,8 @@
         files
         (if (file-directory? folder) (sort string<? (directory-list folder)) '()))))
 
-  (define (tuna-file? path)
-    (and (file-exists? path)
-         (call-with-input-file path (lambda (p) (equal? (get-string-n p 6) "#!tuna")))))
+  (define (kernel-file? path)
+    (own-line? (line-of path)))
 
   (define (read-word p)
     (let loop ([chars '()])
@@ -198,7 +197,7 @@
           [(and (char=? c #\#) (eqv? (peek-char p) #\|)) (read-char p) (loop (fx+ depth 1))]
           [else (loop depth)]))))
 
-  ;; Chez's reader refuses #!tuna, so the start is read by hand. Chez's own
+  ;; Chez's reader refuses #!kernel, so the start is read by hand. Chez's own
   ;; directives, such as #!r6rs, may come before the library form, and a
   ;; line starting #!/ or #!  makes the file a script.
   (define (library-file? path)
@@ -231,9 +230,9 @@
                    [else #f])]
                 [else #f])))))))
 
-  ;; Names Tuna, its start-up plugins, the libraries in its lib or Chez
+  ;; Names the program, its start-up plugins, the libraries in its lib or Chez
   ;; itself answer for, or the owners' names, are never looked up in an
   ;; installed root, so a file holding one would be silently passed over.
   (define (reserved-library-name? name)
     (or (member name '((init) (repl) (ansi) (log) (progress) (srfi :215) (srfi :215 logging)))
-        (memq (car name) '(tuna start plugins lang csv7 r6rs rnrs chezscheme scheme)))))
+        (memq (car name) `(kernel ,(string->symbol program-name) start plugins lang csv7 r6rs rnrs chezscheme scheme)))))

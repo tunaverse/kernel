@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner-test))
+#!kernel
+(import (kernel) (test) (test-runner-test))
 
 (test "a test file's owner is named after its plugin and its path under tests/"
   (check-equal? '(test-file test-runner runner passes) (current-owner)))

@@ -1,7 +1,7 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
-(define (lib-file name) (plugins-test:home-path ".config" "tuna" "lib" (string-append name ".sls")))
+(define (lib-file name) (plugins-test:home-path ".config" "example" "lib" (string-append name ".sls")))
 (define plugins-folder (plugins-test:home-path "src" "mine" "plugins"))
 (define (raised form) (guard (c [(condition? c) c]) (plugins-test:at-repl form) #f))
 (define (raised-text form)
@@ -15,8 +15,8 @@
 (write-plugin-module! "other" '(other) '((define (name) 'other)))
 (plugins-test:write-module! (string-append plugins-folder "/other/tests/lib") '(other-test words) '((define (where) "the plugin's tests")))
 (write-plugin-module! "command-line" '(command-line) '((define (where) "the plugin")))
-(plugins-test:write-lib-module! '(tuna other) '((define (where) "lib/")))
-(plugins-test:write-lib-module! '(tuna extra) '((define (where) "lib/")))
+(plugins-test:write-lib-module! '(kernel other) '((define (where) "lib/")))
+(plugins-test:write-lib-module! '(kernel extra) '((define (where) "lib/")))
 (plugins-test:write-lib-module! '(lang extra) '((define (where) "lib/")))
 (plugins-test:write-lib-module! '(jobs-test words) '((define (where) "lib/")))
 (plugins-test:write-lib-module! '(start) '((define (where) "lib/")))
@@ -27,7 +27,7 @@
   (test-runner:reports-during
     (lambda ()
       (plugins-test:load-configuration!
-        '((import (tuna)) (source mine (local "~/src/mine")) (use-plugin shadowed) (use-plugin command-line (source mine)))))))
+        '((import (kernel)) (source mine (local "~/src/mine")) (use-plugin shadowed) (use-plugin command-line (source mine)))))))
 
 (test "a module in lib/ that replaces a plugin's that a line names is reported when the configuration is read"
   (check-equal? (list (format "(shadowed) in lib/ replaces ~a/shadowed/src/shadowed.sls" plugins-folder))
@@ -37,9 +37,9 @@
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (shadowed)) (shadowed:where))))
   (check-equal? 'other (plugins-test:at-repl '(begin (import (other)) (other:name))))
   (check-equal? "the plugin" (plugins-test:at-repl '(begin (import (command-line)) (command-line:where))))
-  (check-equal? 'tuna (plugins:module-source '(plugins conditions))))
+  (check-equal? 'example (plugins:module-source '(plugins conditions))))
 
-(test "a module in lib/ replaces any of Tuna's own plugins but start and plugins, which load before any line"
+(test "a module in lib/ replaces any of Example's own plugins but start and plugins, which load before any line"
   (let ([own (string-append (path-parent (car (command-line))) "/plugins")])
     (check-equal? (list (string-append own "/start/src/start.sls")
                         (string-append own "/plugins/src/plugins/files.sls")
@@ -52,10 +52,10 @@
   (check-equal? "lib/" (plugins-test:at-repl '(begin (import (jobs-test words)) (jobs-test/words:where))))
   (check-equal? 'user (plugins:module-source '(jobs-test words))))
 
-(test "Tuna's own names resolve only to Tuna's own libraries"
+(test "Example's own names resolve only to Example's own libraries"
   (for-each
     (lambda (form) (check-equal? '(load-module! "not a module") (raised-text form)))
-    '((import (tuna extra)) (import (only (tuna other) where)) (import (only (lang extra) where)))))
+    '((import (kernel extra)) (import (only (kernel other) where)) (import (only (lang extra) where)))))
 
 (test "names that would replace Chez's own are not module names"
   (check-equal? '((import "a module cannot be named (csv7 tools)") (import "a module cannot be named (r6rs)"))
@@ -92,7 +92,7 @@
   (plugins-test:write-lib-module! '(fresh) '((define (y) 1)))
   (check-equal? 2 (plugins-test:at-repl '(begin (import (fresh)) (define fresh:y (lambda () 2)) (fresh:y)))))
 
-(test "a module may define a name #!tuna provides; its own code means its definition, and other code sees it prefixed"
+(test "a module may define a name #!kernel provides; its own code means its definition, and other code sees it prefixed"
   (plugins-test:write-lib-module! '(lists)
     '((import (rename (only (chezscheme) map) (map chez:map)))
       (define (map f xs) (list 'mine))
@@ -242,15 +242,15 @@
     (guard (c [(syntax-violation? c) (condition-message c)]) (eval-in-module '(set! text (lambda () "set")) '(scoped))))
   (check-equal? "assigned" (plugins-test:at-repl '(scoped:text)))
   (check-equal? '(((scoped) define)) (plugins-test:changes-of scoped:text))
-  (check-equal? "fresh is a new value, not a procedure; restart Tuna to apply it"
+  (check-equal? "fresh is a new value, not a procedure; restart Example to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define fresh 1) '(scoped)))))
-  (check-equal? "the new value of text is not a procedure; restart Tuna to apply it"
+  (check-equal? "the new value of text is not a procedure; restart Example to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define text 5) '(scoped)))))
-  (check-equal? "twice is a value, syntax or import of module (scoped); restart Tuna to apply it"
+  (check-equal? "twice is a value, syntax or import of module (scoped); restart Example to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define (twice x) (* 3 x)) '(scoped)))))
-  (check-equal? "car is a value, syntax or import of module (scoped); restart Tuna to apply it"
+  (check-equal? "car is a value, syntax or import of module (scoped); restart Example to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define (car x) x) '(scoped)))))
-  (check-equal? "define-syntax defines syntax, a record type or values; restart Tuna to apply it"
+  (check-equal? "define-syntax defines syntax, a record type or values; restart Example to apply it"
     (plugins-test:raised-message (lambda () (eval-in-module '(define-syntax y (syntax-rules () [(_) 1])) '(scoped)))))
   (check-equal? 8 (eval-in-module '(twice 4) '(scoped))))
 
@@ -334,16 +334,16 @@
 
 (test "a module of the program replaced in lib/, then removed from it, is the program's again, though the replacement's object stays"
   (let* ([home (plugins-test:scenario "replaced")]
-         [replacement (plugins-test:scenario-file home ".config" "tuna" "lib" "test-runner.sls")]
+         [replacement (plugins-test:scenario-file home ".config" "example" "lib" "test-runner.sls")]
          [source-of (lambda ()
                       (let-values ([(status result errors)
-                                    (plugins-test:start-scenario home '((import (tuna) (test-runner))) '((plugins:module-source '(test-runner))))])
+                                    (plugins-test:start-scenario home '((import (kernel) (test-runner))) '((plugins:module-source '(test-runner))))])
                         (check-equal? 0 status)
                         result))])
-    (plugins-test:write-file! replacement "#!tuna\n(plugin test-runner)\n(define (x) 1)\n")
+    (plugins-test:write-file! replacement "#!kernel\n(plugin test-runner)\n(define (x) 1)\n")
     (check-equal? '(user) (source-of))
     (delete-file replacement)
-    (check-equal? '(tuna) (source-of))))
+    (check-equal? '(example) (source-of))))
 
 (define (object-size name)
   (plugins-test:at-repl `(import (,name)))
@@ -354,6 +354,6 @@
   (define (module name body) (plugins-test:write-lib-module! (list name) `((define %a 1) (define (f) ,@body))))
   (module 'unassigned '(%a))
   (module 'assigned '((set! %a 2) %a))
-  ;; Tuna keeps no object of a file written in the tick the compile began.
+  ;; Example keeps no object of a file written in the tick the compile began.
   (plugins-test:next-file-tick)
   (check (< (object-size 'assigned) (* 5/4 (object-size 'unassigned)))))

@@ -1,9 +1,9 @@
-#!tuna
+#!kernel
 (plugin plugins)
 (import (plugins files) (plugins installs) (plugins library-lines) (plugins conditions) (plugins lines)
         (plugins store) (plugins locks) (plugins process) (plugins system) (plugins steps) (plugins objects) (plugins use-plugin)
-        (only (lang language) call-with-library-lock lang-file?) (only (ansi) tty?)
-        (plugins scripts) (only (plugins plugin-forms) eval-plugin-form compile-plugin-form call-placing-errors) (only (tuna modules) made-plugin?) (rename (only (chezscheme) load) (load chez:load)))
+        (kernel program) (only (lang language) call-with-library-lock lang-file? lang-text? language-library-name) (only (ansi) tty?)
+        (plugins scripts) (only (plugins plugin-forms) eval-plugin-form compile-plugin-form call-placing-errors) (only (kernel modules) made-plugin?) (rename (only (chezscheme) load) (load chez:load)))
 
 (define %kernel-module-file module-file)
 
@@ -16,8 +16,8 @@
                   update-plan? update-plan-changes update-plan-switches update-plan-pinned
                   plugin-entry? plugin-entry-name plugin-entry-source plugin-entry-commit plugin-entry-reason plugin-entry-also-in
                   source-switch? source-switch-name source-switch-from source-switch-to
-                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text skip-condition file-skip-cause! file-reached-plugins folder-path-plugin
-                  list-folders! running-folders stop-telling-of-compiles! form-imports forget-origin!)
+                  store-folder own-c-compiler compiled-folder-of source-names-in-order skip-text passed-over-reason skip-condition file-skip-cause! file-reached-plugins folder-path-plugin
+                  matching-kernel-source list-folders! running-folders stop-telling-of-compiles! form-imports forget-origin!)
   (define main-thread (get-thread-id))
 
   (define (check-main-thread who)
@@ -77,7 +77,7 @@
   (define-syntax name-made-when-compiled
     (lambda (x) (gensym->unique-string (gensym))))
 
-  (define program-name (name-made-when-compiled))
+  (define program-identity (name-made-when-compiled))
 
   (define (start-plugins! program* home* configuration data cache store compiled test?)
     (set! program program*)
@@ -89,21 +89,21 @@
     ;; pruning deletes what it does not know.
     (set! store-root (or store (string-append data "/store")))
     (set! cache-root cache)
-    (set! compiled-root (if compiled (format "~a/~a" compiled program-name) (compiled-folder-of configuration)))
+    (set! compiled-root (if compiled (format "~a/~a" compiled program-identity) (compiled-folder-of configuration)))
     (set! test-run? test?)
     (set! kernel-directories (library-directories))
     (set-output-folder! cache)
     (when (file-directory? compiled-root) (hold-compiled-folder!))
-    (manage-objects! (path-parent program) program-name (string-append compiled-root "/program") new-object-file!))
+    (manage-objects! (path-parent program) program-identity (string-append compiled-root "/program") new-object-file!))
 
   (define (store-folder) store-root)
 
   (define (own-c-compiler) (program-c-compiler program))
 
   (define (compiled-folder-of configuration)
-    (format "~a/compiled/~a/~a" cache-root program-name (path-key configuration)))
+    (format "~a/compiled/~a/~a" cache-root program-identity (path-key configuration)))
 
-  ;; Held shared while this Tuna runs, so no other prunes the folder under
+  ;; Held shared while this process runs, so no other prunes the folder under
   ;; it: the lock, #f, or #t where the system has none to give. The lock is
   ;; the folder's own, so a start writes no file for it.
   (define held-compiled-folder #f)
@@ -116,7 +116,7 @@
     (unlock-compiled-folder!)
     (set! held-compiled-folder (guard (c [(error? c) #t]) (try-lock-folder! compiled-root 'shared))))
 
-  ;; A Tuna that prunes takes the lock before it deletes, so it may have
+  ;; A process that prunes takes the lock before it deletes, so it may have
   ;; deleted the folder between its making here and its locking.
   (define (make-compiled-folder!)
     (let retry ([tries 1000])
@@ -147,12 +147,12 @@
   (define compiling-since #f)
   (define told-of-compile? #f)
 
-  ;; Only a start that is held up says why: a running Tuna compiles what
+  ;; Only a start that is held up says why: a running process compiles what
   ;; its user imports, now and then.
   (define (stop-telling-of-compiles!) (set! told-of-compile? #t))
 
   ;; For a person who waits at a terminal, not for a program that reads
-  ;; what Tuna prints; an install shows its own steps.
+  ;; what the program prints; an install shows its own steps.
   (define (tell-of-long-compile!)
     (unless compiling-since (set! compiling-since (current-time 'time-monotonic)))
     (unless (or told-of-compile? (showing-steps?) (not (tty? 2)) (< (seconds-since compiling-since) 2))
@@ -162,13 +162,16 @@
   ;; Said in the middle of an import, where a report's advice could not
   ;; run.
   (define (tell text)
-    (fprintf (console-error-port) "tuna: ~a\n" text)
+    (fprintf (console-error-port) "~a: ~a\n" program-name text)
     (flush-output-port (console-error-port)))
 
   ;; start and plugins load before any line is read, and test-runner may
   ;; load before one too, so the program carries them; the kernel lists
-  ;; each shipped plugin's root.
+  ;; each shipped plugin's root. No line replaces the first two, and a
+  ;; source that merely holds one of the three replaces none: the kernel's
+  ;; repository, a source like any other, holds two of them.
   (define fixed-ids '(start plugins))
+  (define carried-ids '(start plugins test-runner))
 
   (define (kernel-root-id root)
     (let ([source (car root)])
@@ -182,11 +185,11 @@
   ;;; Listing folders
 
   ;; A listing chooses folders as a start does, from what is installed
-  ;; alone. The process exits after it, since what it chose is not what this Tuna runs.
+  ;; alone. The process exits after it, since what it chose is not what it runs.
   (define listing? #f)
 
   (define (check-installing! who what)
-    (when listing? (errorf who "~a is not installed; tuna --install installs it" what)))
+    (when listing? (errorf who "~a is not installed; ~a --install installs it" what program-name)))
 
   (define (report-left-out! c)
     (when listing? (report-warning-once 'plugins "left out: ~a" (failure-text c))))
@@ -250,7 +253,7 @@
     (or (find (lambda (line) (eq? (line-name line) id)) repl-lines)
         (configuration-line id)))
 
-  ;; A source typed at the REPL counts until Tuna exits, after the
+  ;; A source typed at the REPL counts until the program exits, after the
   ;; configuration's.
   (define (all-sources)
     (append (remp (lambda (s) (find (lambda (r) (eq? (line-name r) (line-name s))) repl-sources)) configuration-sources)
@@ -343,12 +346,28 @@
 
   (define listings (make-hashtable equal-hash equal?))
 
-  (define (source-listing url commit)
+  (define (whole-listing url commit)
     (let ([key (cons url commit)])
       (or (hashtable-ref listings key #f)
           (let ([found (call-off-main (lambda () (repository-listing 'source store-root url commit (source-extensions))))])
             (hashtable-set! listings key found)
             found))))
+
+  ;; A source may hold the plugins of several programs, and two programs may
+  ;; each have a plugin of one name. A language this program has, from lib/, a
+  ;; plugin with a line or a library, is not another program.
+  (define (other-line? line)
+    (and (string? line) (lang-text? line) (not (own-line? line))
+         (let* ([name (let loop ([i 2])
+                        (if (or (fx= i (string-length line)) (char-whitespace? (string-ref line i)))
+                            (substring line 2 i)
+                            (loop (fx+ i 1))))]
+                [library (guard (c [(violation? c) #f]) (language-library-name name))])
+           (not (and library
+                     (or (module-file lib-root library) (plugin-line (car library)) (member library (library-list)) (source-on-disk library)))))))
+
+  (define (source-listing url commit)
+    (remp (lambda (entry) (other-line? (caddr entry))) (whole-listing url commit)))
 
   (define-record-type origin
     (nongenerative)
@@ -365,7 +384,11 @@
 
   (define (store-plugin-folder name tree) (format "~a/plugins/~a/~a" store-root name tree))
 
-  (define (holds-locally? folder name) (and (module-file (string-append folder "/src") (list name)) #t))
+  (define (local-first-line folder name)
+    (let ([file (module-file (string-append folder "/src") (list name))]) (and file (line-of file))))
+
+  (define (holds-locally? folder name)
+    (let ([line (local-first-line folder name)]) (and line (not (other-line? line)))))
 
   ;; Agrees with repository-listing, which finds a git source's plugins by
   ;; the same rule.
@@ -389,10 +412,31 @@
           (let* ([url (git-address (line-clause s 'git))]
                  [commit (let ([own (and line (line-clause line 'commit))])
                            (if own (find-commit url own) (source-commit! s)))]
-                 [tree (and commit (let ([entry (assq name (source-listing url commit))]) (and entry (cdr entry))))])
+                 [tree (and commit (let ([entry (assq name (source-listing url commit))]) (and entry (cadr entry))))])
             (and tree
                  (make-origin name 'git url (format "plugins/~a" name) commit tree (line-name s)
                    (store-plugin-folder name tree)))))))
+
+  ;; The first line of another program's plugin of the name, or #f.
+  (define (passed-over-line name s)
+    (guard (c [(not (cancelled? c)) #f])
+      (let* ([local (line-clause s 'local)]
+             [line (if local
+                       (local-first-line (format "~a/plugins/~a" (local-folder local) name) name)
+                       (let ([entry (assq name (whole-listing (git-address (line-clause s 'git)) (source-commit! s)))])
+                         (and entry (caddr entry))))])
+        (and (other-line? line) line))))
+
+  (define (passed-over-text name sources)
+    (let ([line (exists (lambda (s) (passed-over-line name s)) sources)])
+      (if line (format " for ~a, only one that starts ~a" program-title line) "")))
+
+  ;; Chez would say only that there is no library of the name.
+  (define (passed-over-reason name)
+    (and (eq? (hashtable-ref origins (car name) #f) 'none)
+         (not (made-plugin? name)) (not (module-file-of name)) (not (member name (library-list)))
+         (let ([text (passed-over-text (car name) (all-sources))])
+           (and (not (string=? text "")) (format "no source holds ~a~a" (car name) text)))))
 
   (define (line-origin line)
     (let ([name (line-name line)] [dir (line-clause line 'dir)])
@@ -412,22 +456,63 @@
   (define (made-by-configuration? id)
     (member (list id) (map (lambda (form) (plugin-form-name (stripped form))) configuration-plugin-forms)))
 
+  ;;; The kernel's own plugins
+
+  ;; Nearly every plugin imports one of them, so a configuration that names
+  ;; no source of theirs is told so once, before any form runs.
+  (define unsourced '())
+
+  ;; An update checks a copy of the configuration, so the path is not the
+  ;; user's, though the name is.
+  (define (unsourced-text names)
+    (format "~{~a~^, ~} ~a, and no source in ~a holds ~a; add this line: ~a" names
+      (if (null? (cdr names)) "is a plugin of the kernel's" "are plugins of the kernel's") (path-last configuration-file*)
+      (if (null? (cdr names)) "it" "them")
+      (if kernel-address
+          (format "~s" `(source kernel (git ,kernel-address) (commit ,kernel-commit)))
+          "(source kernel (git \"the address of the kernel's repository\"))")))
+
+  ;; The checkout the program was built in and runs from, or #f.
+  (define (kernel-checkout)
+    (let ([tree (path-parent (path-parent (path-parent program)))])
+      (and (module-file (string-append tree "/plugins/plugins/src") '(plugins)) tree)))
+
+  ;; A source of the kernel's plugins as this program's kernel has them, for
+  ;; what runs with no configuration of the user's, such as tests. Pinned, so
+  ;; that a test of an update does not move it.
+  (define (matching-kernel-source)
+    (cond
+      [(kernel-checkout) => (lambda (tree) `(source kernel (local ,tree)))]
+      [(not kernel-address)
+       (errorf 'plugins:kernel-source "~a runs outside the checkout it was built in, whose kernel has no address" program-title)]
+      [else
+       (guard (c [(not (cancelled? c))
+                  (errorf 'plugins:kernel-source "~a runs outside the checkout it was built in, and commit ~a of its kernel cannot be fetched from ~a: ~a"
+                    program-title kernel-commit kernel-address (failure-text c))])
+         (repository-revision! 'plugins:kernel-source kernel-address kernel-commit #f))
+       `(source kernel (git ,kernel-address) (commit ,kernel-commit) (pin))]))
+
   (define (find-origin name)
     (let ([line (plugin-line name)])
       (cond
         [(memq name fixed-ids)
-         (and line (errorf 'use-plugin "~a loads before any line is read, so only tuna --start=FOLDER replaces it" name))]
+         (and line (errorf 'use-plugin "~a loads before any line is read, so only ~a --start=FOLDER replaces it" name program-name))]
         [(and line (or (line-clause line 'git) (line-clause line 'local))) (line-origin line)]
         [(and line (line-clause line 'source))
          => (lambda (s)
               (let ([source (or (find-source s) (errorf 'use-plugin "no source is named ~a" s))])
                 (or (source-origin name source line commit-named)
-                    (errorf 'use-plugin "source ~a holds no plugin ~a" s name))))]
+                    (errorf 'use-plugin "source ~a holds no plugin ~a~a" s name (passed-over-text name (list source))))))]
+        [(and (memq name carried-ids) (not (and line (line-clause line 'commit))) (shipped-folder name))
+         => (lambda (folder) (make-origin name 'shipped #f #f #f #f #f folder))]
         [(exists (lambda (s) (source-origin name s line commit-on-disk)) (all-sources))]
         [(and line (line-clause line 'commit) (exists (lambda (s) (source-origin name s line commit-after-fetch)) (all-sources)))]
         [(shipped-folder name)
          => (lambda (folder) (make-origin name 'shipped #f #f #f #f #f folder))]
-        [(and line (not (made-by-configuration? name))) (errorf 'use-plugin "no source holds ~a" name)]
+        [(and (memq name kernel-plugins) (not (made-by-configuration? name)))
+         (set! unsourced (cons name unsourced))
+         (errorf 'use-plugin "~a" (unsourced-text (list name)))]
+        [(and line (not (made-by-configuration? name))) (errorf 'use-plugin "no source holds ~a~a" name (passed-over-text name (all-sources)))]
         [else #f])))
 
   ;;; Installing what the walk reaches
@@ -460,8 +545,8 @@
     (check (string-append folder "/src") (symbol->string name))
     (check (string-append folder "/tests/lib") (format "~a-test" name)))
 
-  ;; Each folder's shared lock is held while this Tuna runs, so no other
-  ;; Tuna prunes the folder under it.
+  ;; Each folder's shared lock is held while this process runs, so no other
+  ;; process prunes the folder under it.
   (define held (make-hashtable string-hash string=?))
 
   (define (usable? folder)
@@ -492,7 +577,7 @@
       [else (void)]))
 
   ;; A local folder is its author's working tree, so it is built only by
-  ;; tuna --install and test runs, never at start.
+  ;; --install and test runs, never at start.
   (define (build-local! o)
     (when (eq? (origin-kind o) 'local)
       (call-off-main
@@ -505,7 +590,7 @@
   (define reasons (make-eq-hashtable))
   (define visited (make-hashtable equal-hash equal?))
 
-  ;; A loaded plugin keeps its code until Tuna starts again, so the origin
+  ;; A loaded plugin keeps its code until the program starts again, so the origin
   ;; it loaded from stays.
   (define (loaded-origin? o)
     (and (origin? o)
@@ -527,6 +612,7 @@
     (hashtable-clear! visited)
     (hashtable-clear! skip-causes)
     (for-each forget-origin! (vector->list (hashtable-keys origins)))
+    (set! unsourced '())
     (set! reached-order (filter (lambda (name) (hashtable-contains? origins name)) reached-order)))
 
   (define (under? folder path)
@@ -572,17 +658,41 @@
     (sealed #t)
     (fields origin systems))
 
-  ;; A plugin for another system is never taken out of its clone, so its
-  ;; line is read there; a built folder is read instead, since a git
+  (define manifest-names (list (string-append program-name ".manifest") "kernel.manifest"))
+
+  ;; The path and text of the manifest beside an origin's plugin, or of its
+  ;; tests. A plugin for another system is never taken out of its clone, so
+  ;; its line is read there; a built folder is read instead, since a git
   ;; process per plugin would cost every start.
+  (define (manifest o tests?)
+    (let* ([in-clone? (and (eq? (origin-kind o) 'git) (not (entry-built? (origin-folder o))))]
+           [text-of (lambda (path)
+                      (if in-clone?
+                          (call-off-main (lambda () (repository-file store-root (origin-address o) (origin-tree o) path)))
+                          (let ([file (format "~a/~a" (origin-folder o) path)]) (and (file-exists? file) (read-text-file file)))))]
+           [folder (if tests? "tests/" "")]
+           [found (filter cdr (map (lambda (name) (cons name (text-of (string-append folder name)))) manifest-names))])
+      (cond
+        [(null? found) (values #f #f)]
+        [(null? (cdr found))
+         ;; Whoever has the plugin's folder can mend it; a user of its
+         ;; repository could not.
+         (when (and (eq? (origin-kind o) 'local) (string=? (caar found) (car manifest-names))
+                    (shared-line? (local-first-line (origin-folder o) (origin-name o))))
+           (report-warning-once 'use-plugin "~a starts #!kernel, so other programs load it without what ~a/~a~a names; call that file kernel.manifest"
+             (origin-name o) (origin-folder o) folder (caar found)))
+         (values (format "~a/~a~a" (origin-folder o) folder (caar found)) (cdar found))]
+        [else
+         (let ([main (exists (lambda (extension) (text-of (format "src/~a~a" (origin-name o) extension))) (source-extensions))]
+               [names (map car found)])
+           (errorf 'use-plugin "~a/~a holds both ~a and ~a; keep ~a" (origin-folder o) folder (car names) (cadr names)
+             (if (and main (shared-line? (get-line (open-input-string main))))
+                 (format "~a, since the plugin starts #!kernel" (cadr names))
+                 (format "~a, since the plugin does not start #!kernel" (car names)))))])))
+
   (define (origin-systems o)
-    (let* ([file (string-append (origin-folder o) "/tuna.manifest")]
-           [text (if (and (eq? (origin-kind o) 'git) (not (entry-built? (origin-folder o))))
-                     (call-off-main
-                       (lambda () (repository-file store-root (origin-address o) (origin-tree o) "tuna.manifest")))
-                     (and (file-exists? file) (read-text-file file)))])
-      (let-values ([(lines systems) (read-manifest file text)])
-        systems)))
+    (let*-values ([(file text) (manifest o #f)] [(lines systems) (read-manifest file text)])
+      systems))
 
   (define (declared-skip part)
     (and (skipped-plugin? (hashtable-ref origins part #f)) part))
@@ -668,7 +778,7 @@
 
   (define (file-form-imports file) (apply append (map form-imports (text-forms (read-text-file file)))))
 
-  ;; The file's Tuna finds its lib/ modules in lib, not in this Tuna's
+  ;; The file's own process finds its lib/ modules in lib, not in this one's
   ;; lib/, so they are walked apart and never enter the shared walk.
   (define (file-skip-cause! file lib)
     (let ([names (file-form-imports file)]
@@ -744,7 +854,7 @@
     (let ([known (hashtable-ref origins name #f)])
       (or (and (pair? known) (cdr known)) (hashtable-ref line-failures (cons 'plugin name) #f))))
 
-  (define chez-parts '(tuna lang chezscheme scheme rnrs csv7 r6rs))
+  (define chez-parts `(kernel ,(string->symbol program-name) lang chezscheme scheme rnrs csv7 r6rs))
 
   (define (test-base name)
     (let ([s (symbol->string name)])
@@ -760,23 +870,23 @@
         [(plugin-origin! part why) => (lambda (o) (module-file (origin-root o) name))]
         [(and test-run? (test-base part))
          => (lambda (base)
-              (let ([o (or (plugin-origin! base why) (fixed-tests-origin! base))])
+              (let ([o (or (and (not (plugin-line base)) (carried-tests-origin! base)) (plugin-origin! base why))])
                 (and o (module-file (origin-tests-root o) name))))]
         [else #f])))
 
-  ;; start and plugins always run as the program carries them, but their
+  ;; The carried plugins run as the program carries them, but their
   ;; tests are a source's, as every other plugin's are, so a test run of a
   ;; working tree tests the tree's.
-  (define fixed-tests (make-eq-hashtable))
+  (define carried-tests (make-eq-hashtable))
 
-  (define (fixed-tests-origin! id)
-    (and (memq id fixed-ids)
-         (or (hashtable-ref fixed-tests id #f)
+  (define (carried-tests-origin! id)
+    (and (memq id carried-ids)
+         (or (hashtable-ref carried-tests id #f)
              (let ([o (or (guard (c [#t #f])
                             (let ([o (exists (lambda (s) (source-origin id s #f commit-on-disk)) (all-sources))])
                               (and o (begin (install-origin! 'use-plugin o) o))))
                           (and (shipped-folder id) (make-origin id 'shipped #f #f #f #f #f (shipped-folder id))))])
-               (when o (hashtable-set! fixed-tests id o))
+               (when o (hashtable-set! carried-tests id o))
                o))))
 
   ;; Read as data, so what a module imports is known before it loads.
@@ -784,7 +894,7 @@
     (guard (c [(not (cancelled? c)) '()])
       (call-with-input-file file
         (lambda (p)
-          (if (equal? (get-line p) "#!tuna")
+          (if (own-line? (get-line p))
               (if (plugin-heading? (read p))
                   (let loop ([imports '()])
                     (let ([form (read p)])
@@ -804,7 +914,7 @@
                       [else (skip)]))))))))))
 
   (define (walk! names why)
-    (let ([before (+ (length reached-order) (hashtable-size fixed-tests))])
+    (let ([before (+ (length reached-order) (hashtable-size carried-tests))])
       (let loop ([queue (map (lambda (name) (cons name why)) (filter module-name? names))])
         (unless (null? queue)
           (let ([name (caar queue)] [why (cdar queue)])
@@ -820,7 +930,7 @@
                     (hashtable-set! visited name imports)
                     (loop (append (cdr queue) (map (lambda (i) (cons i `(imported-by ,name))) imports)))))))))
       (hashtable-clear! skip-causes)
-      (fx> (+ (length reached-order) (hashtable-size fixed-tests)) before)))
+      (fx> (+ (length reached-order) (hashtable-size carried-tests)) before)))
 
   (define (reach-failure name)
     (let ([seen (make-hashtable equal-hash equal?)])
@@ -844,7 +954,7 @@
   (define (located-libraries)
     (sort symbol<? (vector->list (hashtable-keys library-locations))))
 
-  ;; Nothing is compiled into a library's folder, which other Tunas share:
+  ;; Nothing is compiled into a library's folder, which other processes share:
   ;; the object half of each root is in this configuration's compiled
   ;; folder.
   (define (make-library-location id folder line compiled)
@@ -863,9 +973,9 @@
         (for-each
           (lambda (file)
             (when (reserved-library-name? (car file))
-              (errorf who "library ~a holds the library ~s, a name Tuna keeps for itself" id (car file)))
-            (when (tuna-file? (cdr file))
-              (errorf who "library ~a holds the Tuna module ~s; install it with a use-plugin line" id (car file))))
+              (errorf who "library ~a holds the library ~s, a name the program keeps for itself" id (car file)))
+            (when (kernel-file? (cdr file))
+              (errorf who "library ~a holds the module ~s; install it with a use-plugin line" id (car file))))
           (library-files (car root))))
       (location-roots (make-library-location id folder line folder))))
 
@@ -947,7 +1057,7 @@
         (cond
           [(and current (library-lines-equal? (location-line current) line)) (void)]
           [(and current (loaded-location? current))
-           (report-warning-once 'library "library ~a is loaded, so its new line takes effect when Tuna starts again" id)]
+           (report-warning-once 'library "library ~a is loaded, so its new line takes effect when ~a starts again" id program-title)]
           [else
            (let ([location (place-library! id line)])
              (check-library-clash! id location)
@@ -1000,16 +1110,15 @@
       (fold-right (lambda (r kept) (if (member r kept) kept (cons r kept))) '() (map cdr requests))))
 
   ;; A plugin's systems are its own, so its tests' manifest names none.
-  (define (requests-of requester folder)
+  (define (requests-of o tests?)
     (guard (c [(not (cancelled? c))
                (report-left-out! c)
-               (hashtable-set! line-failures (cons 'plugin (cdr requester)) c)
+               (hashtable-set! line-failures (cons 'plugin (origin-name o)) c)
                '()])
-      (let ([file (string-append folder "/tuna.manifest")])
-        (let-values ([(lines systems) (read-manifest file (and (file-exists? file) (read-text-file file)))])
-          (when (and systems (eq? (car requester) 'test-files))
-            (errorf 'use-plugin "~a holds a system line, which only the plugin's own tuna.manifest may" file))
-          (map (lambda (line) (cons line requester)) lines)))))
+      (let*-values ([(file text) (manifest o tests?)] [(lines systems) (read-manifest file text)])
+        (when (and systems tests?)
+          (errorf 'use-plugin "~a holds a system line, which only the plugin's own manifest may" file))
+        (map (lambda (line) (cons* line (if tests? 'test-files 'plugin) (origin-name o))) lines))))
 
   (define (base-requests)
     (append
@@ -1017,16 +1126,13 @@
       (map (lambda (line) (cons line 'repl)) repl-library-lines)
       (apply append
         (map (lambda (o)
-               (append (requests-of (cons 'plugin (origin-name o)) (origin-folder o))
-                       (if test-run?
-                           (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests"))
-                           '())))
+               (append (requests-of o #f) (if (and test-run? (not (hashtable-contains? carried-tests (origin-name o)))) (requests-of o #t) '())))
              (remp (skipped-origin-predicate) (reached-origins))))
-      ;; start's and plugins' tests come from a source, as other plugins'
-      ;; do, though the plugins themselves are the program's.
+      ;; A carried plugin's tests come from a source, as other plugins' do,
+      ;; though the plugin itself is the program's.
       (apply append
-        (map (lambda (o) (requests-of (cons 'test-files (origin-name o)) (string-append (origin-folder o) "/tests")))
-             (filter values (map (lambda (id) (hashtable-ref fixed-tests id #f)) fixed-ids))))))
+        (map (lambda (o) (requests-of o #t))
+             (filter values (map (lambda (id) (hashtable-ref carried-tests id #f)) carried-ids))))))
 
   (define (request-ids requests)
     (fold-left (lambda (ids r) (if (memq (library-line-id (car r)) ids) ids (append ids (list (library-line-id (car r))))))
@@ -1083,7 +1189,7 @@
             [test-roots (if test-run?
                             (filter (lambda (root) (file-directory? (car root)))
                               (map (lambda (o) (cons (origin-tests-root o) (string-append (origin-compiled o) "-tests")))
-                                   (reached-origins)))
+                                   (remp (lambda (o) (hashtable-contains? carried-tests (origin-name o))) (reached-origins))))
                             '())]
             [library-roots (apply append (map (lambda (id) (location-roots (hashtable-ref library-locations id #f)))
                                               (located-libraries)))]
@@ -1093,7 +1199,7 @@
                                                         (if (eq? (origin-kind o) 'shipped)
                                                             (format "~a/shipped/~a-tests" compiled-root (origin-name o))
                                                             (string-append (origin-compiled o) "-tests"))))
-                                      (filter values (map (lambda (id) (hashtable-ref fixed-tests id #f)) fixed-ids))))
+                                      (filter values (map (lambda (id) (hashtable-ref carried-tests id #f)) carried-ids))))
                                '())])
         (library-directories
           (append fixed (list (cons lib-root (string-append compiled-root "/lib")))
@@ -1113,10 +1219,10 @@
       (library-files lib-root)))
 
   ;; The kernel's module-file lists each root once, so it costs no file
-  ;; lookup per root. It has no file for Tuna's names or Chez's, though one
+  ;; lookup per root. It has no file for the program's names or Chez's, though one
   ;; in a root must be found, so that its import is refused as a module's.
   (define (module-file-of name)
-    (if (memq (car name) '(tuna lang csv7 r6rs))
+    (if (memq (car name) `(kernel ,(string->symbol program-name) lang csv7 r6rs))
         (source-on-disk name)
         (%kernel-module-file name)))
 
@@ -1179,6 +1285,7 @@
         (lambda ()
           (begin-operation!)
           (forget-origins!)
+          (when listing? (add-kernel-source!))
           ;; Every git source gets its commit, so a source no plugin is
           ;; taken from yet is recorded too.
           (for-each (lambda (s) (when (line-clause s 'git) (guard (c [(not (cancelled? c)) (void)]) (source-commit! s))))
@@ -1190,9 +1297,11 @@
           ;; first. A test run loads test-runner, whose tests name the test
           ;; library every test file imports.
           (walk! (map (lambda (line) (list (line-name line))) configuration-lines) 'configuration)
+          (when (and test-run? (not (plugin-line 'test-runner))) (carried-tests-origin! 'test-runner))
           (walk! (append (apply append (map form-imports forms)) extra-names (apply append file-imports)
                          (if test-run? '((test-runner)) '()))
                  'configuration)
+          (unless (or listing? (null? unsourced)) (errorf 'source "~a" (unsourced-text (sort symbol<? unsourced))))
           (set! roots-stale? #f)
           (resolve-libraries!)
           (set-roots!)))
@@ -1228,8 +1337,8 @@
                       text)))
               text edits))))))
 
-  ;; Edits of init.ss wait for one another, across every Tuna on the
-  ;; machine, so no Tuna writes over a change it has not read.
+  ;; Edits of init.ss wait for one another, across every process on the
+  ;; machine, so no process writes over a change it has not read.
   ;; The lock is taken and released on the thread that edits, so a cancel
   ;; of the waiting task cannot leave it held. change is a procedure of the
   ;; text alone, since it runs off the main thread.
@@ -1294,7 +1403,7 @@
                [o (or (known (car name)) (let ([base (and test-run? (test-base (car name)))]) (and base (known base))))])
           (cond
             [(and (origin? o) (origin-address o)) => (lambda (address) (abbreviate-home address homes))]
-            [(module-file-of name) 'tuna]
+            [(module-file-of name) (string->symbol program-name)]
             [else 'user]))))
 
   (define (source-names s)
@@ -1315,7 +1424,7 @@
           (map (lambda (s)
                  (filter values
                    (map (lambda (name)
-                          (and (not (memq name fixed-ids)) (not (hashtable-contains? seen name))
+                          (and (not (memq name carried-ids)) (not (hashtable-contains? seen name))
                                (begin (hashtable-set! seen name #t) (cons name (line-name s)))))
                         (source-names s))))
                (all-sources))))))
@@ -1359,11 +1468,14 @@
 
   ;;; Changing init.ss: install, remove, update, go back
 
+  (define (configuration-with-line text spans line)
+    (text-with-new-line text spans line '(plugin source) `((,(string->symbol program-name)) (kernel) (plugins use-plugin))))
+
   (define (install-plugin! line)
     (check-main-thread 'install-plugin!)
     (let ([id (line-name line)])
       (when (memq id fixed-ids)
-        (errorf 'install-plugin! "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id))
+        (errorf 'install-plugin! "~a loads before any line is read, so only ~a --start=FOLDER replaces it" id program-name))
       (when (configuration-line id)
         (assertion-violation 'install-plugin! "the configuration has a line for the plugin" id))
       (let ([previous configuration-lines])
@@ -1376,7 +1488,7 @@
               (walk! (list (list id)) 'configuration)
               (let ([failure (reach-failure (list id))])
                 (when failure (raise failure)))
-              (unless (hashtable-ref origins id #f) (errorf 'install-plugin! "no source holds ~a" id))
+              (unless (hashtable-ref origins id #f) (errorf 'install-plugin! "no source holds ~a~a" id (passed-over-text id (all-sources))))
               (let ([text (skip-text (list id))])
                 (when text (raise (skip-condition 'plugins:install! text))))
               (resolve-libraries!)
@@ -1389,7 +1501,7 @@
                               line)])
             (edit-configuration!
               (lambda (text)
-                (text-with-new-line text (top-level-spans (annotated-text-forms text configuration-file*)) written '(plugin source))))
+                (configuration-with-line text (top-level-spans (annotated-text-forms text configuration-file*)) written)))
             (set! configuration-lines (append previous (list written)))))))
     (load-module! (list (line-name line))))
 
@@ -1459,9 +1571,9 @@
                   (let ([lock (guard (c [(error? c) #f]) (try-lock-folder! folder 'exclusive))]
                         [file (string-append folder "/configuration")] [program (path-parent folder)])
                     (when lock
-                      (if (and (string=? (path-last program) program-name)
+                      (if (and (string=? (path-last program) program-identity)
                                (file-exists? (guard (c [(error? c) ""]) (call-with-input-file file read))))
-                          ;; What a Tuna that was killed left half made.
+                          ;; What a process that was killed left half made.
                           (delete-tree (string-append folder "/new"))
                           (begin (delete-tree folder) (set! removed (fx+ removed 1))))
                       (unlock-file! lock))
@@ -1525,10 +1637,10 @@
             [(commit)
              (cond
                [span (text-with-clause text span 'commit (cadddr edit))]
-               [(cadddr edit) (text-with-new-line text spans `(use-plugin ,name (commit ,(cadddr edit))) '(plugin source))]
+               [(cadddr edit) (configuration-with-line text spans `(use-plugin ,name (commit ,(cadddr edit))))]
                [else text])]
             [(pin)
-             (let ([text (if span text (text-with-new-line text spans `(use-plugin ,name) '(plugin source)))])
+             (let ([text (if span text (configuration-with-line text spans `(use-plugin ,name)))])
                (text-with-pin text (line-span kind name (top-level-spans (annotated-text-forms text configuration-file*)))))]
             [else text])))
       text (reverse edits)))
@@ -1667,7 +1779,7 @@
 
   (define (check-folder) (format "~a/check/~a" cache-root (path-key configuration-file*)))
 
-  ;; A Tuna of its own walks the new configuration and compiles every
+  ;; A process of its own walks the new configuration and compiles every
   ;; module it reaches without running one, so no plugin starts a server
   ;; or a process; it shares the store and keeps a compiled folder of its
   ;; own. lib/ is linked beside the copy, so its imports find the user's
@@ -1722,12 +1834,12 @@
       (let-values ([(status output)
                     (call-off-main
                       (lambda ()
-                        (run (list "-u" "TUNA_COMPILED" (string-append "TUNA_STORE=" store-root) (string-append "TUNA_INSTALL_DONE=" done)
+                        (run (list "-u" (program-variable "COMPILED") (string-append (program-variable "STORE") "=" store-root) (string-append (program-variable "INSTALL_DONE") "=" done)
                                    program "--install" (string-append "--config=" copy)))))])
         (let ([died (and (not (file-exists? done)) status)])
           (values (if (eqv? status 0) '() (lines-of output)) died)))))
 
-  ;; A check's standard error holds its steps too; Tuna's reports, which
+  ;; A check's standard error holds its steps too; the program's reports, which
   ;; start with "! ", are what name a failure there.
   (define (report-lines text)
     (let loop ([p (open-string-input-port text)] [kept '()])
@@ -1751,13 +1863,25 @@
           (errorf 'plugins:update "init.ss changed since the update was planned; run it again"))
         (update-plan-new-text p))))
 
-  ;;; tuna --library-directories
+  ;;; Listing a folder's library folders
+
+  ;; A listing fetches nothing, and one source that is not on disk would
+  ;; leave out every name no other source holds.
+  (define (add-kernel-source!)
+    (unless (exists (lambda (s) (exists (lambda (name) (memq name kernel-plugins)) (remp (lambda (name) (memq name carried-ids)) (source-names s))))
+                    (all-sources))
+      (let ([line (cond
+                    [(kernel-checkout) => (lambda (tree) `(source kernel (local ,tree)))]
+                    [(and kernel-address (commit-on-disk kernel-address kernel-commit))
+                     `(source kernel (git ,kernel-address) (commit ,kernel-commit))]
+                    [else #f])])
+        (when line (set! repl-sources (replaced-line line repl-sources))))))
 
   (define (folder-plugins folder)
     (append
       (map (lambda (name) (cons name (format "~a/plugins/~a" folder name)))
            (sort symbol<? (source-names `(source folder (local ,folder)))))
-      (let ([main (find (lambda (file) (and (null? (cdar file)) (tuna-file? (cdr file))))
+      (let ([main (find (lambda (file) (and (null? (cdar file)) (kernel-file? (cdr file))))
                         (library-files (string-append folder "/src")))])
         (if main (list (cons (caar main) folder)) '()))))
 
@@ -1767,7 +1891,7 @@
   (define (take-from-folder! name folder)
     (if (memq name fixed-ids)
         (begin
-          (hashtable-set! fixed-tests name (make-origin name 'local folder #f #f #f #f folder))
+          (hashtable-set! carried-tests name (make-origin name 'local folder #f #f #f #f folder))
           (set! kernel-directories
             (map (lambda (root) (if (eq? (kernel-root-id root) name) (cons (string-append folder "/src") (cdr root)) root))
                  kernel-directories)))
@@ -1786,7 +1910,7 @@
 
   (define (running-folders) (cons (string-append (path-parent program) "/source") (map car (library-directories))))
 
-  ;;; tuna --install
+  ;;; Installing everything
 
   ;; Each module the configuration reaches is compiled, and its
   ;; compile-time code run, but no body runs.
@@ -1851,18 +1975,18 @@
                          (lambda (kept name) (if (member name kept) kept (append kept (list name))))
                          '()
                          (remp skip-cause
-                           (append (map (lambda (id) (list id)) (append fixed-ids '(test-runner)))
+                           (append (map list carried-ids)
                                    (filter (lambda (name) (not (memq (car name) chez-parts)))
                                            (apply append (map form-imports configuration-forms)))
                                    (filter (lambda (name)
                                              (and (not (memq (car name) chez-parts))
-                                                  (let ([source (module-file-of name)]) (and source (tuna-file? source)))))
+                                                  (let ([source (module-file-of name)]) (and source (kernel-file? source)))))
                                            (vector->list (hashtable-keys visited)))
                                    (filter (lambda (name) (and (not (memq (car name) chez-parts)) (module-file-of name)))
                                            (apply append
                                              (map (lambda (name)
                                                     (let ([source (module-file-of name)])
-                                                      (if (and source (tuna-file? source)) (local-imports source) '())))
+                                                      (if (and source (kernel-file? source)) (local-imports source) '())))
                                                   (remp skip-cause (vector->list (hashtable-keys visited))))))
                                    (if test-run? (test-library-names) '()))))])
           (call-with-phase "Compiling" "Compiled" (count-text (length modules) "module" "modules")
@@ -1885,6 +2009,7 @@
                       (guard (c [(not (cancelled? c))
                                  (set! failed (+ failed 1))
                                  (install-line! (format "module ~s does not compile: ~a" name (failure-text c)))])
+                        (let ([reason (passed-over-reason name)]) (when reason (errorf 'import "~a" reason)))
                         (compile-module name)))
                     (loop (cdr names) (+ done 1))))))))
         (install-summary! "Finished"
@@ -1893,7 +2018,7 @@
             (count-text (length (located-libraries)) "library" "libraries")
             (if (= failed 0) "" (format ", ~a failed" failed)))
           (seconds-since start))
-        (let ([done (getenv "TUNA_INSTALL_DONE")]) (when done (write-file-atomically! done "")))
+        (let ([done (getenv (program-variable "INSTALL_DONE"))]) (when done (write-file-atomically! done "")))
         (= failed 0))))
 
   (define (seconds-since start)
@@ -1908,7 +2033,7 @@
 
 (define (data-folder) %data-folder)
 
-;; Each run of Tuna with one data folder is the same instance, at another
+;; Each run of the program with one data folder is the same instance, at another
 ;; time, so a name that must reach the next run, such as a socket's, is
 ;; made from the folder.
 (define (instance-key)
@@ -1923,7 +2048,7 @@
   (set! %data-folder data)
   (start-plugins! program home configuration data cache store compiled test?))
 
-;; A Tuna that reads no configuration, as tuna --remote, still finds the
+;; A process that reads no configuration, as one that only talks to another, still finds the
 ;; plugins the names given reach through the configuration's sources.
 (define (reach! names)
   (unless (and (list? names) (for-all (lambda (name) (and (list? name) (for-all symbol? name))) names))
@@ -1935,7 +2060,7 @@
     [() (running-folders)]
     [(folder)
      (unless (string? folder) (assertion-violation 'plugins:library-folders "not a string" folder))
-     (when %configuration (assertion-violation 'plugins:library-folders "this Tuna has read a configuration"))
+     (when %configuration (assertion-violation 'plugins:library-folders "a configuration has been read"))
      (list-folders! (normal-path folder))]))
 
 (define (install-all! files)
@@ -1995,6 +2120,8 @@
 (define (available) (available-plugins))
 
 (define (sources) (source-names-in-order))
+
+(define (kernel-source) (matching-kernel-source))
 
 (define (entries) (plugin-entries))
 
@@ -2107,10 +2234,10 @@
 
 ;; A library built into Chez, such as (scheme), wins over a file of the
 ;; same name.
-(define (%tuna-module? name)
+(define (%kernel-module? name)
   (or (made-plugin? name)
       (let ([source (module-file-of name)])
-        (and source (tuna-file? source)
+        (and source (kernel-file? source)
              (not (and (member name (library-list)) (not (library-object-filename name))))))))
 
 ;; Imports are read from source, so a form that would load a plugin that
@@ -2119,12 +2246,12 @@
 (define (%reach-imports! names)
   (reach-names! names 'repl)
   (for-each (lambda (name) (let ([failure (reach-failure name)]) (when failure (raise failure)))) names)
-  (for-each (lambda (name) (let ([text (skip-text name)]) (when text (raise (skip-condition 'import text))))) names))
+  (for-each (lambda (name) (let ([text (or (skip-text name) (passed-over-reason name))]) (when text (raise (skip-condition 'import text))))) names))
 
 (define (%evaluate form)
   (let ([names (%top-level-imports form)])
     (%reach-imports! names)
-    (for-each load-module! (filter %tuna-module? names))
+    (for-each load-module! (filter %kernel-module? names))
     (parameterize ([generate-inspector-information #f])
       (call-placing-errors (lambda () (eval form (interaction-environment)))))))
 

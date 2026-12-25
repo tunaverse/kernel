@@ -1,3 +1,3 @@
-#!tuna
+#!kernel
 (display "never runs")
 )

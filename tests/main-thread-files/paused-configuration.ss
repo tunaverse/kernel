@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test))
 
 (test "the configuration loads as a task, which may pause"

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins locks))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test) (plugins locks))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
 
@@ -27,7 +27,7 @@
   (test-runner:reports-during
     (lambda ()
       (plugins-test:load-configuration!
-        `((import (tuna)) (source set (git ,url) (commit ,c1)) (use-plugin alpha) (use-plugin alpha (source set)))))))
+        `((import (kernel)) (source set (git ,url) (commit ,c1)) (use-plugin alpha) (use-plugin alpha (source set)))))))
 
 (test "lines are read before the configuration runs, and a second line for a name is reported, the first being the one known"
   (check-equal? '("a second line for alpha") (map plugins-test:message first-reports))
@@ -52,15 +52,15 @@
   (check-equal? "no source holds nowhere" (plugins-test:raised-message (lambda () (plugins:install! 'nowhere))))
   (for-each
     (lambda (id)
-      (check-equal? (format "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id)
+      (check-equal? (format "~a loads before any line is read, so only example --start=FOLDER replaces it" id)
         (plugins-test:raised-message (lambda () (plugins:install! id))))
-      (check-equal? (format "~a loads before any line is read, so only tuna --start=FOLDER replaces it" id)
+      (check-equal? (format "~a loads before any line is read, so only example --start=FOLDER replaces it" id)
         (plugins-test:raised-message (lambda () (plugins-test:at-repl `(use-plugin ,id (source set)))))))
     '(start plugins)))
 
-(test "a plugin's build.ss runs once, in its folder in the store, with tuna --script, no arguments and empty input"
+(test "a plugin's build.ss runs once, in its folder in the store, with example --script, no arguments and empty input"
   (plugins:install! 'built)
-  (plugins-test:load-configuration! `((import (tuna)) (source set (git ,url) (commit ,c1)) (use-plugin built)))
+  (plugins-test:load-configuration! `((import (kernel)) (source set (git ,url) (commit ,c1)) (use-plugin built)))
   (let ([folders (plugins-test:folders-in (string-append (plugins:store) "/plugins/built"))])
     (check-equal? 1 (length folders))
     (check-equal? '((() #!eof))
@@ -96,7 +96,7 @@
     (check-equal? 'paused meanwhile)
     (check-equal? "delta" (plugins-test:at-repl '(delta:who)))))
 
-(test "git and the ssh it runs are told to ask nothing, so neither waits for an answer on Tuna's terminal"
+(test "git and the ssh it runs are told to ask nothing, so neither waits for an answer on Example's terminal"
   (let ([report-file (plugins-test:home-path "ssh-report")] [script (plugins-test:home-path "ssh")])
     (plugins-test:write-file! script
       (string-append
@@ -109,12 +109,12 @@
              (lambda () (plugins:install! '(use-plugin sessioned (git "ssh://example.invalid/sessioned"))))))
     (check-equal? "0 false force" (call-with-input-file report-file get-line))))
 
-(test "a local plugin is its author's working tree, built only by tuna --install"
+(test "a local plugin is its author's working tree, built only by example --install"
   (let ([home (plugins-test:scenario "local-build")] [folder (plugins-test:home-path "work" "epsilon")])
     (plugins-test:write-file! (string-append folder "/src/epsilon.sls") (plugins-test:module-text 'epsilon '((define (who) "epsilon"))))
     (plugins-test:write-file! (string-append folder "/build.ss") (plugins-test:forms-text '((call-with-output-file "built" (lambda (p) (write 'built p)) 'replace))))
     (let-values ([(status result errors)
-                  (plugins-test:start-scenario home `((import (tuna)) (use-plugin epsilon (local ,folder))) '((epsilon:who)))])
+                  (plugins-test:start-scenario home `((import (kernel)) (use-plugin epsilon (local ,folder))) '((epsilon:who)))])
       (check-equal? '("epsilon") result)
       (check (not (file-exists? (string-append folder "/built")))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
@@ -133,7 +133,7 @@
              (directory-list folder)))
       '()))
 
-(test "tuna --install compiles the libraries a body kept as data imports, as a job's worker is, which load only when the body first runs, so no Tuna compiles them later"
+(test "example --install compiles the libraries a body kept as data imports, as a job's worker is, which load only when the body first runs, so no process compiles them later"
   (let ([home (plugins-test:scenario "worker-imports")] [folder (plugins-test:home-path "work" "zeta")])
     (plugins-test:write-file! (string-append folder "/src/zeta.sls")
       (plugins-test:module-text 'zeta '((define-syntax define-later
@@ -141,12 +141,12 @@
                                   (define-later (inner) (import (zeta inner)) (inner-answer)))))
     (plugins-test:write-file! (string-append folder "/src/zeta/inner.sls")
       "(library (zeta inner) (export inner-answer) (import (chezscheme)) (define (inner-answer) 42))\n")
-    (plugins-test:write-scenario-init! home `((import (tuna)) (use-plugin zeta (local ,folder))))
+    (plugins-test:write-scenario-init! home `((import (kernel)) (use-plugin zeta (local ,folder))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install"))])
       (check-equal? 0 status))
     (check-equal? 1 (length (files-named (plugins-test:scenario-file home ".cache") "inner.so")))))
 
-(test "an edit of init.ss cancelled while it waits for another Tuna's edit leaves later edits free to go"
+(test "an edit of init.ss cancelled while it waits for another Example's edit leaves later edits free to go"
   (let* ([key (path-last (plugins:compiled-folder (plugins:configuration-file)))]
          [held (lock-file! (format "~a/configurations/~a.lock" (plugins:store) key) 'exclusive)]
          [first (spawn-task (lambda (restore) (plugins:remove! 'built)))])
@@ -167,3 +167,17 @@
     (plugins:install! 'beta)
     (check (file-symbolic-link? file))
     (check (plugins-test:contains? (plugins-test:read-file target) "(use-plugin beta)"))))
+
+(test "install! in an init.ss with neither a source nor a plugin line writes below its first line, and the file is read at the next start"
+  (let* ([home (plugins-test:scenario "first-line")] [folder (plugins-test:scenario-file home "src" "notes")] [init (plugins-test:scenario-init home)])
+    (plugins-test:write-file! (string-append folder "/src/notes.sls") (plugins-test:module-text 'notes '((define (who) 'notes))))
+    (plugins-test:write-file! init
+      (string-append "#!example\n;; Settings.\n(define asked 1)\n"
+        (format "(let () (import (plugins)) (unless (member '(notes) (loaded-modules)) (plugins:install! '(use-plugin notes (local ~s)))))\n(exit)\n" folder)))
+    (let ([before (plugins-test:read-file init)])
+      (let-values ([(status output errors) (plugins-test:run-scenario home '())])
+        (check-equal? '(0 "") (list status errors)))
+      (check-equal? (string-append "#!example\n" (format "~s\n" `(use-plugin notes (local ,folder))) (substring before 10 (string-length before)))
+        (plugins-test:read-file init))
+      (let-values ([(status output errors) (plugins-test:run-scenario home '())])
+        (check-equal? '(0 "") (list status errors))))))

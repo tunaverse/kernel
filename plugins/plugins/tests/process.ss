@@ -1,10 +1,10 @@
-#!tuna
+#!kernel
 (import (test) (plugins process)
         (rename (only (chezscheme) fork-thread sleep) (fork-thread chez:fork-thread) (sleep chez:sleep)))
 
 (define (output-files)
   (filter (lambda (name) (string=? (path-extension name) "out"))
-          (directory-list (string-append (getenv "HOME") "/.cache/tuna"))))
+          (directory-list (string-append (getenv "HOME") "/.cache/example"))))
 
 (define (run . arguments)
   (call-with-values (lambda () (run-program (car arguments) (cdr arguments))) list))
@@ -18,7 +18,7 @@
   (check-equal? '(3 "out err") (run "sh" "-c" "printf out; printf ' err' >&2; exit 3"))
   (check-equal? '(0 "") (run "cat"))
   (check-equal? '(-15 "") (run "sh" "-c" "kill -TERM $$"))
-  (check-equal? 127 (car (run "tuna-no-such-program"))))
+  (check-equal? 127 (car (run "example-no-such-program"))))
 
 (test "run-program-apart gives the output and standard error apart"
   (check-equal? '(3 "out" "err")

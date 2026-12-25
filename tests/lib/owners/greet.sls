@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (plugin (owners greet))
 (define (text name) (string-append "Hello, " name "!"))
 

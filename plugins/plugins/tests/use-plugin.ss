@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (only (plugins scripts) form-reader) (plugins files) (plugins process) (plugins lines))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test) (only (plugins scripts) form-reader) (plugins files) (plugins process) (plugins lines))
 
 (define macros '(import (plugins use-plugin)))
 
@@ -26,14 +26,14 @@
     mistakes))
 
 (test "without the macros' import, a mistaken line is named with what a line holds"
-  (plugins-test:load-configuration! '((import (tuna))))
+  (plugins-test:load-configuration! '((import (kernel))))
   (check-mistakes))
 
 (plugins-test:write-module! (plugins-test:home-path "src" "alpha" "src") '(alpha) '((define (level) 1)))
 
 (test "with the macros' import first, each form still runs alone: one that fails is reported with its line, and the rest run"
   (plugins-test:write-file! (plugins-test:configuration-path)
-    (string-append (plugins-test:forms-text (list macros '(import (tuna) (plugins-test))))
+    (string-append (plugins-test:forms-text (list macros '(import (kernel) (plugins-test))))
       "(use-plugin nothere (local \"~/src/nothere\") (config (plugins-test:note! 'nothere)))\n"
       "(use-plugin alpha (local \"~/src/alpha\")\n"
       "  (config\n"
@@ -61,13 +61,13 @@
         [set `(source set (git ,set-address) (commit ,first-commit))])
     (check-equal? '("b1" "c1")
       (start home
-        `(,macros ,set (import (tuna)) (use-plugin beta (config (define who (beta:who)))) (define plan (plugins:plan-update 'beta))
+        `(,macros ,set (import (kernel)) (use-plugin beta (config (define who (beta:who)))) (define plan (plugins:plan-update 'beta))
           (plugins:check! plan) (plugins:write-plan! plan) (plugins:install! 'gamma))
         '(who (gamma:who))))
-    (check-equal? `(,macros ,set (import (tuna)) (use-plugin beta (commit ,second-commit) (config (define who (beta:who)))) (use-plugin gamma))
+    (check-equal? `(,macros ,set (import (kernel)) (use-plugin beta (commit ,second-commit) (config (define who (beta:who)))) (use-plugin gamma))
       (list-head (plugins-test:scenario-forms home) 5))
-    (start home `(,macros (source set (git ,set-address)) (use-plugin beta) (import (tuna)) (plugins:remove! 'beta)) '((beta:who)))
-    (check-equal? `(,macros (source set (git ,set-address) (commit ,second-commit)) (import (tuna)))
+    (start home `(,macros (source set (git ,set-address)) (use-plugin beta) (import (kernel)) (plugins:remove! 'beta)) '((beta:who)))
+    (check-equal? `(,macros (source set (git ,set-address) (commit ,second-commit)) (import (kernel)))
       (list-head (plugins-test:scenario-forms home) 3))))
 
 (test "a first plugin's line goes after the macros' import"
@@ -80,25 +80,25 @@
   (let ([next (form-reader text "init.ss")])
     (let loop () (let ([form (next)]) (if (eof-object? form) '() (cons form (loop)))))))
 
-(test "a first plugin's line goes after the first import of (tuna), with or without the macros' import"
+(test "a first plugin's line goes after the first import of (kernel), with or without the macros' import"
   (for-each
     (lambda (before)
-      (let ([text (plugins-test:forms-text `(,@before (import (tuna)) (import (tuna) (plugins))))])
-        (check-equal? (plugins-test:forms-text `(,@before (import (tuna)) (use-plugin beta) (import (tuna) (plugins))))
-          (text-with-new-line text (top-level-spans (forms-of text)) '(use-plugin beta) '(plugin source)))))
+      (let ([text (plugins-test:forms-text `(,@before (import (kernel)) (import (kernel) (plugins))))])
+        (check-equal? (plugins-test:forms-text `(,@before (import (kernel)) (use-plugin beta) (import (kernel) (plugins))))
+          (text-with-new-line text (top-level-spans (forms-of text)) '(use-plugin beta) '(plugin source) '((kernel) (plugins use-plugin))))))
     `(() (,macros))))
 
 (define (print . form) `(begin (write ,@form) (newline)))
 
-(test "in a Chez with only the folders tuna --library-directories prints, the import needs nothing of Tuna but the lines' grammar, and a line expands to its plugin's import and config forms"
+(test "in a Chez with only the folders example --library-directories prints, the import needs nothing of Example but the lines' grammar, and a line expands to its plugin's import and config forms"
   (let* ([home (plugins-test:scenario "plain")]
          [file (lambda (name) (plugins-test:scenario-file home name))]
          [program (car (command-line))]
-         [in-home (lambda (command) (run-program-apart "/bin/sh" (list "-c" "cd \"$1\" && HOME=\"$1\" exec env -u XDG_CONFIG_HOME -u TUNA_COMPILED \"$2\" $3" "sh" home program command)))])
-    (plugins-test:write-file! (plugins-test:scenario-file home ".config" "tuna" "lib" "delta.sls")
+         [in-home (lambda (command) (run-program-apart "/bin/sh" (list "-c" "cd \"$1\" && HOME=\"$1\" exec env -u XDG_CONFIG_HOME -u EXAMPLE_COMPILED \"$2\" $3" "sh" home program command)))])
+    (plugins-test:write-file! (plugins-test:scenario-file home ".config" "example" "lib" "delta.sls")
       "(library (delta) (export delta:x) (import (chezscheme)) (define delta:x 5))\n")
     (plugins-test:write-file! (file "init.ss") "")
-    (plugins-test:write-scenario-init! home '((import (tuna))))
+    (plugins-test:write-scenario-init! home '((import (kernel))))
     (let-values ([(status output errors) (in-home "--library-directories")])
       (check-equal? '(0 "") (list status errors))
       (plugins-test:write-file! (file "folders") output))

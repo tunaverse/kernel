@@ -18,7 +18,7 @@
                  [else '()])))
            (sort string<? (directory-list dir))))))
 
-;; All of Tuna's libraries and those in lib go in, because a file's
+;; All of the program's libraries and those in lib go in, because a file's
 ;; language and the libraries a language uses, and the plugin manager's
 ;; progress output, must load before anything is installed and with no
 ;; source tree on disk.
@@ -42,10 +42,10 @@
            (loop (cdr todo)
              (if (library-object-filename lib) (append done (list lib)) done))))])))
 
-;; The base boot files include the compiler, so Tuna can evaluate code
+;; The base boot files include the compiler, so the program can evaluate code
 ;; live. vfasl starts faster than plain fasl.
-(apply make-boot-file "build/boot/fasl/tuna.boot" '("scheme" "petite")
+(apply make-boot-file "build/boot/fasl/program.boot" '("scheme" "petite")
   (append (map library-object-filename ordered) '("build/obj/boot/scheme-start.so")))
 (vfasl-convert-file (string-append chez-directory "/petite.boot") "build/boot/petite.boot" '())
 (vfasl-convert-file (string-append chez-directory "/scheme.boot") "build/boot/scheme.boot" '("petite"))
-(vfasl-convert-file "build/boot/fasl/tuna.boot" "build/boot/tuna.boot" '("scheme" "petite"))
+(vfasl-convert-file "build/boot/fasl/program.boot" "build/boot/program.boot" '("scheme" "petite"))

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (only (tuna kernel) call-reporting) (only (tuna conditions) condition-text))
+#!kernel
+(import (kernel) (test) (test-runner) (only (kernel tasks) call-reporting) (only (kernel conditions) condition-text))
 
 ;; Chez finds a module stale when its source is newer than its object, and
 ;; file times step with the kernel's clock tick, 1 to 10 ms, so a rewrite
@@ -9,7 +9,7 @@
 
 (define (write-module! name text)
   (next-file-tick)
-  (call-with-output-file (string-append (getenv "HOME") "/.config/tuna/lib/" name ".sls")
+  (call-with-output-file (string-append (getenv "HOME") "/.config/example/lib/" name ".sls")
     (lambda (p) (put-string p text))
     'replace))
 

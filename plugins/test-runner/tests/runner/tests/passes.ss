@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test))
 
 (test "one is one"

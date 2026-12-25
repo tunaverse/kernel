@@ -1,13 +1,14 @@
 #!chezscheme
 (library (plugins objects)
   (export manage-objects!)
-  (import (chezscheme) (plugins files))
+  (import (chezscheme) (plugins files) (only (kernel program) shared-line? own-line? line-of)
+          (only (kernel modules) module-file unshared-reason refuse-module!))
 
   ;; No procedure of Chez's says which files a compile included, when one of
   ;; them holds no form, or what a file imported outside its libraries. Chez
   ;; writes both in a record at the start of the object. It is read when the
   ;; object is made and at no other time, and a Chez that wrote it otherwise
-  ;; would fail each compile here, so Tuna's build too.
+  ;; would fail each compile here, so the program's build too.
   (define (imports-and-includes compiled)
     (define (field name record) ((csv7:record-field-accessor (record-rtd record) name) record))
     (let ([record (fasl-read (open-bytevector-input-port compiled))])
@@ -29,7 +30,7 @@
         #x0bf29ce484222325
         texts)))
 
-  ;; What Tuna says of an object, in a line before what Chez wrote. Chez
+  ;; What the program says of an object, in a line before what Chez wrote. Chez
   ;; takes a first line that starts so for a script's, and passes over it
   ;; when it strips an object or converts one. A user who sets print-length
   ;; for what he reads does not mean this.
@@ -49,20 +50,20 @@
 
   (define (name-without-version name) (filter symbol? name))
 
-  ;; Whether an object is good is Tuna's to say, not Chez's, which compares
+  ;; Whether an object is good is the program's to say, not Chez's, which compares
   ;; times: a file saved while it compiles is older than its object, and so
   ;; is one put back from a backup. An object starts with a hash of the
   ;; text it was compiled from, and is loaded only while its files hold
   ;; that text and its imports are those it was compiled against.
   ;;
   ;; An object is read whole, once. Chez would open it three times, and
-  ;; find another Tuna's there, of another identity, at the second.
+  ;; find another process's there, of another identity, at the second.
   ;;
   ;; The program's folder is only read. A module of the program that
   ;; imports one the user replaced is compiled into own, a folder of the
   ;; user's laid out as the program's is, where it is looked for first;
   ;; when the replacement is gone, the program's own object is good again.
-  (define (manage-objects! program-folder program-name own new-file!)
+  (define (manage-objects! program-folder program-identity own new-file!)
     (define compile (compile-library-handler))
     (define make-source (current-make-source-object))
 
@@ -102,7 +103,7 @@
     (define (identity-of name)
       (let ([file (library-object-filename name)])
         (if (equal? file (hashtable-ref program-files name 'none))
-            program-name
+            program-identity
             (hashtable-ref identities file #f))))
 
     (define loaded (make-hashtable equal-hash equal?))
@@ -148,7 +149,7 @@
     ;; not kept; nor is it when the checksum the reader made on opening
     ;; differs, which needs no clock. The module's own file is read before
     ;; the compile too, since a language may give its forms no place.
-    (define (compile-and-keep! source object placed)
+    (define (compile-and-keep! name source object placed)
       (let-values ([(temporary keep?) (new-file!)])
         (let ([texts (list (cons source (file-bytes source)))] [descriptors '()] [begun (time-placed temporary)])
           (define (note! descriptor)
@@ -167,8 +168,9 @@
                 (compile source temporary))
               (file-bytes temporary)))
           (define-values (imported included) (imports-and-includes compiled))
+          (define refusal (and (shared-line? (line-of source)) (unshared-import source imported)))
           (unless (eqv? placed (time-placed object)) (set! passed? #t))
-          (when (and keep? (not passed?))
+          (when (and keep? (not passed?) (not refusal))
             (guard (c [(failure? c) (void)])
               (let ([texts (map text-compiled (files-read source included))] [imports (map (lambda (name) (cons name (identity-of name))) imported)])
                 (when (and (for-all values texts) (for-all cdr imports))
@@ -179,7 +181,30 @@
                   (make-folders! (path-parent object))
                   (rename-file temporary object)))))
           (delete-file temporary #f)
-          (for-each raise-failure imported))))
+          (for-each raise-failure imported)
+          (when refusal
+            (refuse-module! name)
+            (raise refusal)))))
+
+    ;; The text of a #!kernel file need not show what it imports: a macro may
+    ;; write the import, or a library between make it.
+    (define (unshared-import source imported)
+      (let ([seen (make-hashtable equal-hash equal?)])
+        (let refusal ([names imported] [between #f])
+          (exists
+            (lambda (name)
+              (and (not (hashtable-contains? seen name))
+                   (let ([reason (unshared-reason name)] [file (module-file name)])
+                     (hashtable-set! seen name #t)
+                     (cond
+                       [reason
+                        (condition (make-error) (make-who-condition 'import)
+                          (make-message-condition
+                            (format "~a starts #!kernel, so it cannot import ~s~@[ through the library ~s~]: ~a" source name between reason)))]
+                       [(and file (not (own-line? (line-of file))))
+                        (refusal (map name-without-version (library-requirements name (library-requirements-options import))) name)]
+                       [else #f]))))
+            names))))
 
     (define (text-of descriptor begun)
       (guard (c [(failure? c) #f])
@@ -193,7 +218,7 @@
     (define (formless? text)
       (eof-object? (read (transcoded-port (open-bytevector-input-port text) (current-transcoder)))))
 
-    ;; Of Tunas that compile the same modules at once, the first to place
+    ;; Of processes that compile the same modules at once, the first to place
     ;; one goes on keeping what it makes, and the others keep nothing more:
     ;; objects of several, each made against its own compiler's imports,
     ;; would not fit together, and the next start would compile them again.
@@ -221,11 +246,11 @@
           (let* ([own (own-object object)] [kept (or own object)] [placed (time-placed kept)])
             (or (and own (load-good! name source own))
                 (load-good! name source object)
-                (compile-and-keep! source kept placed))))))
+                (compile-and-keep! name source kept placed))))))
 
     ;; Chez is told of no object, and so asks its compile handler, which it
     ;; reads next, for every module. It makes the object's folder itself,
-    ;; and fails if another Tuna just has, or if it may not, so it is given
+    ;; and fails if another process just has, or if it may not, so it is given
     ;; a name without one. Nor is it told of the object of a module whose
     ;; source is gone, which it would load.
     (library-search-handler

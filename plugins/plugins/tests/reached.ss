@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
 (define folder (plugins-test:home-path "reached"))
 
@@ -20,7 +20,7 @@
 (plugins-test:at-repl `(source reached (local ,folder)))
 
 (test "reached-by gives the plugins a file's imports reach, through every plugin they import"
-  (check-equal? '(reach-low reach-mid reach-top) (plugins:reached-by (write-test! "top.ss" "(import (tuna) (reach-top))\n"))))
+  (check-equal? '(reach-low reach-mid reach-top) (plugins:reached-by (write-test! "top.ss" "(import (kernel) (reach-top))\n"))))
 
 (test "reached-by follows a plugin's NAME-test module to the plugin, and to what the module imports"
   (check-equal? '(reach-aside reach-low) (plugins:reached-by (write-test! "helper.ss" "(import (reach-aside-test))\n"))))

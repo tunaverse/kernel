@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner)
+#!kernel
+(import (kernel) (test) (test-runner)
         (owners greet) (owners spell) (owners display) (owners theme)
         (rename (only (chezscheme) fork-thread) (fork-thread chez:fork-thread)))
 
@@ -75,7 +75,7 @@
     (define (keep next c) (set! reported (cons c reported)))
     (call-as-owner user (lambda () (advice-add! batch-ended note-owner) (advice-add! report keep)))
     (test-runner:wait-until (lambda () (pair? owners)))
-    (check (for-all (lambda (o) (equal? o '(tuna))) owners))
+    (check (for-all (lambda (o) (equal? o '(kernel))) owners))
     (call-as-owner user (lambda () (advice-add! batch-ended boom)))
     (test-runner:wait-until (lambda () (pair? reported)))
     (call-as-owner user (lambda () (advice-remove! batch-ended boom) (advice-remove! batch-ended note-owner) (advice-remove! report keep)))

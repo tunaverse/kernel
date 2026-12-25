@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins-test))
+#!kernel
+(import (kernel) (test) (plugins-test))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
 
@@ -35,7 +35,7 @@
 
 (test "updating one plugin writes its source's newest commit on its line, adding the line, and the rest of the source stays; updating the source then makes the line follow it again"
   (let ([home (plugins-test:scenario "one")])
-    (check-equal? '("a1" "b1") (start home `((source set (git ,url) (commit ,c1)) (import (tuna) (alpha) (beta))) '((alpha:who) (beta:who))))
+    (check-equal? '("a1" "b1") (start home `((source set (git ,url) (commit ,c1)) (import (kernel) (alpha) (beta))) '((alpha:who) (beta:who))))
     (let ([result (start home `(,@(configuration home) ,@(update '(plugins:plan-update 'alpha))) '(update-result))])
       (check-equal? `(((,(format "plugin alpha: ~a" (short c2))) ())) result))
     (check-equal? `(use-plugin alpha (commit ,c2)) (line-of home 'use-plugin 'alpha))
@@ -48,7 +48,7 @@
     (check-equal? '("a2" "b1") (start home (configuration home) '((alpha:who) (beta:who))))))
 
 (define (compiled-objects home name)
-  (let ([root (plugins-test:scenario-file home ".cache" "tuna" "compiled")])
+  (let ([root (plugins-test:scenario-file home ".cache" "example" "compiled")])
     (apply append
       (map (lambda (program)
              (apply append
@@ -63,7 +63,7 @@
 
 (test "going back writes the commit and (pin), and the old folder and its compiled code are used again, nothing built or compiled; update all leaves the pinned line and lists it"
   (let ([home (plugins-test:scenario "back")])
-    (check-equal? '("a1") (start home `((source set (git ,url) (commit ,c1)) (import (tuna) (alpha))) '((alpha:who))))
+    (check-equal? '("a1") (start home `((source set (git ,url) (commit ,c1)) (import (kernel) (alpha))) '((alpha:who))))
     (let ([first-folders (plugins-test:folders-in (plugins-test:store-path home "plugins" "alpha"))]
           [first-objects (compiled-objects home "alpha")])
       (start home `(,@(configuration home) ,@(update '(plugins:plan-update 'alpha))) '(update-result))
@@ -84,7 +84,7 @@
          [base (plugins-test:commit! "set" (list (who-plugin "beta" "b4")))]
          [side (plugins-test:commit! "set" (list (who-plugin "alpha" "a-side")) "side")]
          [tip (plugins-test:commit! "set" (list (who-plugin "beta" "b5")) "main")])
-    (start home `((source set (git ,url) (commit ,c1)) (use-plugin alpha (commit ,side)) (use-plugin beta (commit ,base)) (import (tuna))) '((alpha:who)))
+    (start home `((source set (git ,url) (commit ,c1)) (use-plugin alpha (commit ,side)) (use-plugin beta (commit ,base)) (import (kernel))) '((alpha:who)))
     (start home `(,@(configuration home) ,@(update '(plugins:plan-update-source 'set))) '(update-result))
     (check-equal? `(source set (git ,url) (commit ,tip)) (line-of home 'source 'set))
     (check-equal? `(use-plugin alpha (commit ,side)) (line-of home 'use-plugin 'alpha))
@@ -93,7 +93,7 @@
 (test "a plan is written only into the text it was made from"
   (let ([home (plugins-test:scenario "changed")]
         [c5 (plugins-test:commit! "set" (list (who-plugin "alpha" "a5")))])
-    (start home `((source set (git ,url) (commit ,c1)) (import (tuna) (alpha))) '((alpha:who)))
+    (start home `((source set (git ,url) (commit ,c1)) (import (kernel) (alpha))) '((alpha:who)))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
                     `(,@(configuration home)
@@ -102,9 +102,9 @@
                     '((guard (c [#t (condition-message c)]) (plugins:write-plan! plan) 'written)))])
       (check-equal? '("init.ss changed since the update was planned; run it again") result))))
 
-(test "with its repositories out of reach, Tuna starts from what is on disk, and an update fails and writes nothing"
+(test "with its repositories out of reach, Example starts from what is on disk, and an update fails and writes nothing"
   (let ([home (plugins-test:scenario "offline")] [moved (plugins-test:home-path "remotes" "set-away")])
-    (start home `((source set (git ,url) (commit ,c1)) (import (tuna) (alpha))) '((alpha:who)))
+    (start home `((source set (git ,url) (commit ,c1)) (import (kernel) (alpha))) '((alpha:who)))
     (rename-file (plugins-test:remote-folder "set") moved)
     (let ([before (lines home)])
       (check-equal? '("a1") (start home (configuration home) '((alpha:who))))
@@ -119,7 +119,7 @@
   (let ([home (plugins-test:scenario "switch")]
         [m1 (plugins-test:commit! "minad" (list (who-plugin "consult" "minad's consult")))])
     (let ([minad (plugins-test:remote-url "minad")])
-      (start home `((source set (git ,url) (commit ,c1)) (source minad (git ,minad) (commit ,m1)) (import (tuna) (consult))) '((consult:who)))
+      (start home `((source set (git ,url) (commit ,c1)) (source minad (git ,minad) (commit ,m1)) (import (kernel) (consult))) '((consult:who)))
       (plugins-test:commit! "set" (list (who-plugin "consult" "set's consult")))
       (check-equal? '(((consult minad set)))
         (start home (configuration home)
@@ -130,7 +130,7 @@
   (let* ([home (plugins-test:scenario "second-source")]
          [g1 (plugins-test:commit! "other" (list (who-plugin "gamma" "g1")))]
          [other (plugins-test:remote-url "other")])
-    (start home `((source set (git ,url) (commit ,c1)) (source other (git ,other) (commit ,g1)) (import (tuna) (gamma))) '((gamma:who)))
+    (start home `((source set (git ,url) (commit ,c1)) (source other (git ,other) (commit ,g1)) (import (kernel) (gamma))) '((gamma:who)))
     (let ([g2 (plugins-test:commit! "other" (list (who-plugin "gamma" "g2")))])
       (start home `(,@(configuration home) ,@(update '(plugins:plan-update 'gamma))) '(update-result))
       (check-equal? `(use-plugin gamma (commit ,g2)) (line-of home 'use-plugin 'gamma))
@@ -145,7 +145,7 @@
 (test "update all fetches each repository once, however many lines come from it"
   (let ([home (plugins-test:scenario "fetch-once")] [bin (plugins-test:logging-git (plugins-test:home-path "logging-git"))])
     (start home `((source set (git ,url) (commit ,c1)) (use-plugin alpha (commit ,c1))
-                  (use-plugin beta (git ,url) (dir "plugins/beta") (commit ,c1)) (import (tuna)))
+                  (use-plugin beta (git ,url) (dir "plugins/beta") (commit ,c1)) (import (kernel)))
            '())
     (plugins-test:commit! "set" (list (who-plugin "alpha" "a6")))
     (let-values ([(status output errors)
@@ -157,7 +157,7 @@
 
 (test "deleting a line's (pin) lets the next update move it again"
   (let ([home (plugins-test:scenario "follow-again")])
-    (start home `((source set (git ,url) (commit ,c1) (pin)) (use-plugin alpha (commit ,c1) (pin)) (import (tuna))) '())
+    (start home `((source set (git ,url) (commit ,c1) (pin)) (use-plugin alpha (commit ,c1) (pin)) (import (kernel))) '())
     (let ([tip (plugins-test:commit! "set" (list (who-plugin "alpha" "a7")))])
       (check-equal? '((() (set alpha))) (start home `(,@(configuration home) ,@(update '(plugins:plan-update-all))) '(update-result)))
       (check-equal? `(use-plugin alpha (commit ,c1) (pin)) (line-of home 'use-plugin 'alpha))
@@ -168,7 +168,7 @@
 
 (test "an update changes only the commit's text, so the line's comments and its config code stay as written"
   (let* ([home (plugins-test:scenario "text")]
-         [head (format "(source set (git ~s) (commit ~s))\n(import (tuna))\n;; my alpha\n(use-plugin alpha ; keep me\n  (commit ~s)\n  (config (define x 1) ; inside\n    ))\n" url c1 c1)]
+         [head (format "(source set (git ~s) (commit ~s))\n(import (kernel))\n;; my alpha\n(use-plugin alpha ; keep me\n  (commit ~s)\n  (config (define x 1) ; inside\n    ))\n" url c1 c1)]
          [tip (plugins-test:commit! "set" (list (who-plugin "alpha" "a8")))]
          [file (plugins-test:scenario-init home)])
     (plugins-test:write-file! file
@@ -178,6 +178,6 @@
             (call-with-output-file ,(plugins-test:scenario-file home "result") (lambda (p) (write 'done p)) 'replace)
             (exit)))))
     (plugins-test:run-scenario home '())
-    (let ([expected (format "(source set (git ~s) (commit ~s))\n(import (tuna))\n;; my alpha\n(use-plugin alpha ; keep me\n  (commit ~s)\n  (config (define x 1) ; inside\n    ))\n" url c1 tip)]
+    (let ([expected (format "(source set (git ~s) (commit ~s))\n(import (kernel))\n;; my alpha\n(use-plugin alpha ; keep me\n  (commit ~s)\n  (config (define x 1) ; inside\n    ))\n" url c1 tip)]
           [text (plugins-test:read-file file)])
       (check-equal? expected (substring text 0 (min (string-length text) (string-length expected)))))))

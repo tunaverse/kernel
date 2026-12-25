@@ -4,7 +4,7 @@ scheme=$1
 chez_dir=${2:-}
 source=$PWD
 system=$(uname -s)
-dir=$(mktemp -d "${TMPDIR:-/tmp}/tuna-test-check.XXXXXX")
+dir=$(mktemp -d "${TMPDIR:-/tmp}/example-test-check.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 failures=0
 
@@ -189,25 +189,7 @@ case="a SCHEME that is not Chez"
 fake "$dir/not-chez" 'echo "not-chez: unknown option -q" >&2; exit 2'
 run ${MAKE:-make} -s -C "$source" build SCHEME="$dir/not-chez"
 [ "$status" != 0 ] || fail "make build passed"
-expect "Tuna needs threaded Chez Scheme 10.4.1 or later; SCHEME=$dir/not-chez is not it."
-
-case="install.sh without curl, tar, uname or a SHA-256 tool"
-bare_path "$dir/bare"
-run env HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh
-expect_status 1
-expect "Installing Tuna needs curl, tar, uname, sha256sum or shasum."
-[ ! -e "$dir/home" ] || fail "install.sh made $dir/home"
-
-case="install.sh --build without git, make or scheme"
-run env -u SCHEME HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh --build
-expect_status 1
-expect "Installing Tuna needs git, make, threaded Chez Scheme 10.4.1 or later (set SCHEME to it or put scheme or chez on PATH)."
-[ ! -e "$dir/home" ] || fail "install.sh made $dir/home"
-
-case="install.sh refuses an argument it does not know"
-run env HOME="$dir/home" PATH="$dir/bare" /bin/sh install.sh 3
-expect_status 2
-expect "Usage: install.sh [--build]"
+expect "Example needs threaded Chez Scheme 10.4.1 or later; SCHEME=$dir/not-chez is not it."
 
 # The program is put beside no checkout, so a file taken from one would
 # not be found.
@@ -218,11 +200,33 @@ cat > "$dir/shipped/expand.ss" <<'EOF'
 (library-directories '(("source" . "objects") ("plugins/plugins/src" . "objects")))
 (eval '(import (lang loader)))
 (eval '(install-loader!))
-(expand '(import (tuna) (tuna version) (plugins)))
+(expand '(import (kernel) (kernel program) (plugins)))
 (unless (member '(plugins) (library-list)) (exit 1))
 EOF
 run sh -c 'cd "$1" && exec "$2" -q --script expand.ss' sh "$dir/shipped" "$scheme"
 expect_status 0
+
+case="plain Chez expands the kernel's source as a checkout has it before a build"
+mkdir "$dir/unbuilt"
+cp -R build/bin/source "$dir/unbuilt/"
+rm "$dir/unbuilt/source/kernel/program.txt" "$dir/unbuilt/source/kernel/version.txt" "$dir/unbuilt/source/kernel/origin.txt"
+printf '%s\n' "(library-directories '((\"source\" . \"objects\")))" "(eval '(import (lang loader)))" "(eval '(install-loader!))" "(expand '(import (kernel) (kernel lang)))" > "$dir/unbuilt/expand.ss"
+run sh -c 'cd "$1" && exec "$2" -q --script expand.ss' sh "$dir/unbuilt" "$scheme"
+expect_status 0
+
+case="plain Chez judges what a #!kernel file imports, with no program running"
+mkdir "$dir/files"
+printf '#!example\n(plugin alone)\n(define (f) 1)\n' > "$dir/files/alone.sls"
+printf '#!kernel\n(plugin leaf)\n(define (f) 1)\n' > "$dir/files/leaf.sls"
+printf '#!kernel\n(plugin shares)\n(import (kernel) (leaf))\n(define (f) (leaf:f))\n' > "$dir/files/shares.sls"
+printf '#!kernel\n(plugin takes)\n(import (alone))\n(define (f) (alone:f))\n' > "$dir/files/takes.sls"
+sed -e "s|(library-directories '(|&(\"$dir/files\" . \"objects\") |" -e 's|^(expand .*|(expand (list (quote import) (read (open-input-string (getenv "IMPORT")))))|' -e '$d' "$dir/shipped/expand.ss" > "$dir/shipped/one.ss"
+expand_one() { run env IMPORT="$1" sh -c 'cd "$1" && exec "$2" -q --script one.ss' sh "$dir/shipped" "$scheme"; }
+expand_one "(shares)"
+expect_status 0
+expand_one "(takes)"
+[ "$status" != 0 ] || fail "took a file that imports a program's plugin"
+expect "a #!kernel file cannot import (alone): only Example has it"
 
 [ "$failures" = 0 ] || exit 1
 echo "test-check: ok"

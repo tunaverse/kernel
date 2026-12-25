@@ -11,10 +11,10 @@
     install-step-log-path!
     install-line!
     install-summary!)
-  (import (chezscheme) (progress) (only (ansi) tty?) (only (tuna) advice-add! advice-remove! report))
+  (import (chezscheme) (progress) (only (ansi) tty?) (only (kernel) advice-add! advice-remove! report))
 
-  ;; Steps show only in tuna --install and tuna --update, which bind it;
-  ;; an install in a running Tuna shows nothing on its terminal.
+  ;; Steps show only in --install and --update, which bind it;
+  ;; an install in a running process shows nothing on its terminal.
   (define steps-output (make-thread-parameter #f))
 
   (define phase-step (make-thread-parameter #f))
@@ -29,11 +29,11 @@
   ;; A task on the main thread pauses by leaving its continuation, which
   ;; would end a step or the region held open by a dynamic extent; so they
   ;; are started and ended by call. A stop or an exit ends the install
-  ;; without returning, so the region is also erased as Tuna exits.
+  ;; without returning, so the region is also erased as the program exits.
   (define (call-showing-steps thunk)
     (let ([out (make-output)])
       (start-progress! out)
-      ;; Tuna's reports go straight to standard error, so they are printed
+      ;; The program's reports go straight to standard error, so they are printed
       ;; with the region erased.
       (let ([advice (and (output-live? out)
                          (lambda (next c) (call-with-output-suspended out (lambda () (next c)))))])

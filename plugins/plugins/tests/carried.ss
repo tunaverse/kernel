@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins-test) (plugins process) (plugins files))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins-test) (plugins process) (plugins files))
 
 ;; Installations of this program that carry plugins of their own, made as
 ;; any program's folder is, by boot/build-plugins.sh.
@@ -31,8 +31,8 @@
     (plugin! 'top `((import (base)) (define (who) (list ,version (base:who) (base:base-macro)))))
     (plugin! 'side '((define (who) "side")))
     (plugin! 'counting '((import (counted) (side)) (define (who) (cons (side:who) (counted)))))
-    (plugins-test:write-file! (string-append bin "/plugins/counting/tuna.manifest") manifest)
-    (shell "sh" (string-append tree "/boot/build-plugins.sh") (string-append bin "/tuna"))
+    (plugins-test:write-file! (string-append bin "/plugins/counting/kernel.manifest") manifest)
+    (shell "sh" (string-append tree "/boot/build-plugins.sh") (string-append bin "/example"))
     bin))
 
 (define first (carrying! "first" "first"))
@@ -65,7 +65,7 @@
 (plugins-test:write-module! (string-append mine "/plugins/base/src") '(base)
   '((define (who) "mine") (define-syntax base-macro (syntax-rules () [(_) "my macro"]))))
 
-(define carried '((import (tuna) (top) (counting))))
+(define carried '((import (kernel) (top) (counting))))
 (define replaced `((source mine (local ,mine)) ,@carried))
 (define results '((top:who) (counting:who)))
 
@@ -112,7 +112,7 @@
         (define (write! who)
           (plugins-test:write-module! (string-append edited "/plugins/base/src") '(base)
             `((define (who) ,who) (define-syntax base-macro (syntax-rules () [(_) ,who])))))
-        (define (forms . names) `((source edited (local ,edited)) (import (tuna) ,@names)))
+        (define (forms . names) `((source edited (local ,edited)) (import (kernel) ,@names)))
         (write! "old")
         (check-equal? '("old") (start-with copy home (forms '(base)) '((base:who))))
         (write! "new")
@@ -133,7 +133,7 @@
     (become! first)
     (check-equal? "first" (who))))
 
-(test "a program put at the path of a running Tuna leaves nothing behind for the first one, once that is back"
+(test "a program put at the path of a running process leaves nothing behind for the first one, once that is back"
   (let ([home (plugins-test:scenario "under")] [path (plugins-test:home-path "programs" "running")]
         [go (plugins-test:home-path "replaced")] [seen (plugins-test:home-path "seen-under")])
     (define (become! bin)
@@ -142,7 +142,7 @@
       (shell "chmod" "-R" "u+w" path))
     (become! first)
     (plugins-test:write-scenario-init! home
-      `((source mine (local ,mine)) (import (tuna) (base))
+      `((source mine (local ,mine)) (import (kernel) (base))
         (define (see! x) (call-with-output-file ,seen (lambda (p) (write x p)) 'replace))
         (see! 'started)
         (let wait ()
@@ -166,21 +166,21 @@
       (call-with-values (lambda () (plugins-test:start-program first home carried results cache)) list))
     (let-values ([(status result errors) (plugins-test:start-program first home replaced results cache)])
       (check-equal? '(("first" "mine" "my macro") ("side" library 1)) result)
-      (check (string-prefix? "tuna: compiled code cannot be kept in /dev/null/cache/tuna/compiled/" errors))
+      (check (string-prefix? "example: compiled code cannot be kept in /dev/null/cache/example/compiled/" errors))
       (check-equal? 1 (length (filter (lambda (c) (char=? c #\newline)) (string->list errors)))))))
 
 (test "two programs given one folder for compiled code each run their own"
   (let* ([home (plugins-test:scenario "shared")] [folder (plugins-test:home-path "shared-compiled")]
-         [who (lambda (bin) (caar (start-with bin home replaced results "" (cons (cons "TUNA_COMPILED" folder) no-programs))))])
+         [who (lambda (bin) (caar (start-with bin home replaced results "" (cons (cons "EXAMPLE_COMPILED" folder) no-programs))))])
     (check-equal? '("first" "second") (list (who first) (who second)))
     (check-equal? '("first" "second") (list (who first) (who second)))))
 
-(test "tuna --library-directories names the folder of a library the program carries"
+(test "example --library-directories names the folder of a library the program carries"
   (let ([home (plugins-test:scenario "listed")] [folder (plugins-test:home-path "work" "listed")])
     (plugins-test:write-module! (string-append folder "/plugins/listed/src") '(listed) '((import (counted)) (define (who) (counted))))
-    (plugins-test:write-file! (string-append folder "/plugins/listed/tuna.manifest") manifest)
+    (plugins-test:write-file! (string-append folder "/plugins/listed/kernel.manifest") manifest)
     (let* ([out (string-append home "/listing")]
-           [status (system (format "cd ~a && env -i HOME=~a PATH=/usr/bin:/bin ~a/tuna --library-directories > ~a 2>/dev/null" folder home first out))]
+           [status (system (format "cd ~a && env -i HOME=~a PATH=/usr/bin:/bin ~a/example --library-directories > ~a 2>/dev/null" folder home first out))]
            [listing (call-with-input-file out read)])
       (check-equal? 0 status)
       (check (member (format "~a/libraries/chez-counted/~a/src" first counted-commit) listing))

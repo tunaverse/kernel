@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (plugins) (plugins-test))
 
 ;; Each try asks for a second cancel while the first is reported, after a
 ;; random number of calls, so that it lands anywhere in the report and in

@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (plugin (replaced renamed))
 (import (rename (only (chezscheme) sleep dynamic-wind) (sleep chez:sleep) (dynamic-wind chez:dynamic-wind)))
 

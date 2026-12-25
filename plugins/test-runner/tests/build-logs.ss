@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins-test))
+#!kernel
+(import (kernel) (test) (plugins-test))
 
 (define library
   (plugins-test:commit! "chez-loud"
@@ -7,7 +7,7 @@
 
 (define tree (plugins-test:home-path "tree"))
 
-(plugins-test:write-file! (string-append tree "/plugins/loud/tuna.manifest")
+(plugins-test:write-file! (string-append tree "/plugins/loud/kernel.manifest")
   (plugins-test:forms-text
     `((library chez-loud (git ,(plugins-test:remote-url "chez-loud")) (commit ,library)
         (library-directories ("src" . "build/obj/src")) (build "sh" "-c" "echo the-build-said-this; exit 1")))))

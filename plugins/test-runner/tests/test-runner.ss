@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner))
+#!kernel
+(import (kernel) (test) (test-runner))
 
 (define (home name) (string-append (getenv "HOME") "/" name))
 
@@ -215,16 +215,16 @@
   (check-equal? #f (test-runner:run-paths '("runner/tests/missing.ss")))
   (check-equal? #f (test-runner:run-paths '("runner/passes.ss"))))
 
-(test "a test of a checkout of Tuna in a folder named tuna finds the modules in the checkout's tests/lib"
-  (let ([tree (home "checkout/tuna")])
+(test "a test of a checkout of Example in a folder named example finds the modules in the checkout's tests/lib"
+  (let ([tree (home "checkout/example")])
     (for-each
       (lambda (entry)
         (system (format "mkdir -p '~a'" (path-parent (string-append tree "/" (car entry)))))
         (call-with-output-file (string-append tree "/" (car entry)) (lambda (p) (put-string p (cdr entry)))))
-      '(("src/tuna.sls" . "")
+      '(("src/kernel.sls" . "")
         ("plugins/.keep" . "")
-        ("tests/lib/probe.sls" . "#!tuna\n(plugin probe)\n(define (answer) 42)\n")
-        ("tests/probe.ss" . "(import (tuna) (probe))\n(unless (= 42 (probe:answer)) (exit 2))\n")))
+        ("tests/lib/probe.sls" . "#!kernel\n(plugin probe)\n(define (answer) 42)\n")
+        ("tests/probe.ss" . "(import (kernel) (probe))\n(unless (= 42 (probe:answer)) (exit 2))\n")))
     (let-values ([(status errors) (test-runner:run-file (string-append tree "/tests/probe.ss") (home "probe"))])
       (check-equal? "" errors)
       (check-equal? 0 status))))
@@ -257,7 +257,7 @@
 
 (define (runner-tests file) (string-append (test-runner:plugins-folder) "/test-runner/tests/runner/tests/" file))
 
-;; tuna --test in a home of its own, so its output is the run's alone.
+;; example --test in a home of its own, so its output is the run's alone.
 (define (test-run name files)
   (let* ([h (home name)] [output (string-append h "/output")])
     (test-runner:make-home! h)

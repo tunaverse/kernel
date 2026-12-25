@@ -29,7 +29,7 @@
                 (not (char=? (string-ref s 0) #\.))
                 (not (memv #\/ (string->list s)))))))
 
-  ;; Tuna takes a top-level line as data, so a line its expander meets is
+  ;; The program takes a top-level line as data, so a line its expander meets is
   ;; malformed or inside another form, where its clauses would be ignored.
   (define lines-expand? (make-parameter #t))
 
@@ -151,7 +151,9 @@
   (define (text-commented-out text span)
     (text-with text (span-start span) (span-start span) "#;"))
 
-  (define (text-with-new-line text spans line kinds)
+  ;; After the last line of the first of kinds that has one, else after an
+  ;; import of one of the libraries.
+  (define (text-with-new-line text spans line kinds libraries)
     (let* ([of-kind (lambda (kind)
                       (filter (lambda (s)
                                 (let ([d (span-datum s)])
@@ -164,8 +166,12 @@
                                      (let ([d (span-datum s)])
                                        (and (list? d) (pair? d) (eq? (car d) 'import) (member name (cdr d)))))
                                    spans))
-                           '((tuna) (plugins use-plugin)))]
+                           libraries)]
            [at (cond [last-of (span-end last-of)] [import (span-end import)] [else #f])])
-      (if at
-          (text-with text at at (format "\n~s" line))
-          (string-append (format "~s\n" line) text)))))
+      (cond
+        [at (text-with text at at (format "\n~s" line))]
+        ;; Its first line says what language the rest is in.
+        [(and (fx> (string-length text) 1) (string=? (substring text 0 2) "#!"))
+         (let* ([first (get-line (open-input-string text))] [end (string-length first)])
+           (string-append first (format "\n~s" line) (if (fx= end (string-length text)) "\n" (substring text end (string-length text)))))]
+        [else (string-append (format "~s\n" line) text)]))))

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (rename (only (chezscheme) sleep) (sleep chez:sleep)) (replaced renamed))
+#!kernel
+(import (kernel) (test) (rename (only (chezscheme) sleep) (sleep chez:sleep)) (replaced renamed))
 
 (define (sleep-ms ms)
   (chez:sleep (make-time 'time-duration (* (mod ms 1000) 1000000) (quotient ms 1000))))
@@ -107,12 +107,12 @@
 (define (refusal thunk)
   (guard (c [(syntax-violation? c) (condition-message c)]) (thunk) #f))
 
-(test "an import that gives back a name Tuna replaces or withholds is a syntax error, in a module and at the top level"
-  (check-equal? "gives back Chez's exit, dynamic-wind, which Tuna replaces or withholds; import them under another name"
+(test "an import that gives back a name Example replaces or withholds is a syntax error, in a module and at the top level"
+  (check-equal? "gives back Chez's exit, dynamic-wind, which the kernel replaces or withholds; import them under another name"
     (refusal (lambda () (load-module! '(replaced old)))))
-  (check-equal? "gives back Chez's sleep, which Tuna replaces or withholds; import it under another name"
+  (check-equal? "gives back Chez's sleep, which the kernel replaces or withholds; import it under another name"
     (refusal (lambda () (load-module! '(replaced second)))))
-  (check-equal? "gives back Chez's exit, which Tuna replaces or withholds; import it under another name"
+  (check-equal? "gives back Chez's exit, which the kernel replaces or withholds; import it under another name"
     (refusal (lambda () (top '(import (only (rnrs) exit)))))))
 
 (test "a refused import leaves the top level's names as they were"
@@ -131,7 +131,7 @@
   (check-raises syntax-violation? (load-module! '(replaced timer)))
   (check-raises syntax-violation? (load-module! '(replaced engine))))
 
-(test "Tuna compiles modules safely, whatever the main thread's compile settings"
+(test "Example compiles modules safely, whatever the main thread's compile settings"
   (parameterize ([optimize-level 3] [enable-unsafe-application #t] [enable-unsafe-variable-reference #t])
     (load-module! '(replaced unsafe)))
   (let ([unsafe (environment '(replaced unsafe))])

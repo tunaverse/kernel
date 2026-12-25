@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins-test))
+#!kernel
+(import (kernel) (test) (plugins-test))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
 
@@ -37,7 +37,7 @@
   (let ([home (plugins-test:scenario "anywhere")])
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
-                    `((import (tuna) (beta)) ,@sources)
+                    `((import (kernel) (beta)) ,@sources)
                     '((beta:who) (top-level-bound? 'source)))])
       (check-equal? 0 status)
       (check-equal? '("first's beta" #f) result)
@@ -48,7 +48,7 @@
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
                     `(,@sources
-                      (import (tuna))
+                      (import (kernel))
                       (use-plugin beta)
                       (use-plugin delta (git ,(plugins-test:remote-url "single")))
                       (use-plugin epsilon (git ,(plugins-test:remote-url "nested")) (dir "tools/epsilon")))
@@ -60,7 +60,7 @@
 (test "a plugin comes from its line's own git, else the source its line names, else the first source holding it, with one warning naming every other source holding it"
   (let ([run (lambda (name line)
                (let-values ([(status result errors)
-                             (plugins-test:start-scenario (plugins-test:scenario name) `(,@sources (import (tuna)) ,line)
+                             (plugins-test:start-scenario (plugins-test:scenario name) `(,@sources (import (kernel)) ,line)
                                '((alpha:who) (plugins:module-source '(alpha))))])
                  (check-equal? 0 status)
                  (list result errors)))])
@@ -75,7 +75,7 @@
 (test "a plugin only imported comes from the first source holding it, and each repository is cloned once"
   (let ([home (plugins-test:scenario "imported")])
     (let-values ([(status result errors)
-                  (plugins-test:start-scenario home `(,@sources (import (tuna) (gamma) (beta))) '((gamma:who) (beta:who)))])
+                  (plugins-test:start-scenario home `(,@sources (import (kernel) (gamma) (beta))) '((gamma:who) (beta:who)))])
       (check-equal? 0 status)
       (check-equal? '("second's gamma" "first's beta") result)
       (check-equal? "" errors)
@@ -86,7 +86,7 @@
 (test "a line no source holds fails at start, naming the plugin, and the rest of the configuration runs"
   (let ([home (plugins-test:scenario "missing")])
     (let-values ([(status result errors)
-                  (plugins-test:start-scenario home `(,@sources (import (tuna)) (use-plugin zeta) (use-plugin beta)) '((beta:who)))])
+                  (plugins-test:start-scenario home `(,@sources (import (kernel)) (use-plugin zeta) (use-plugin beta)) '((beta:who)))])
       (check-equal? 0 status)
       (check-equal? '("first's beta") result)
       (check (plugins-test:contains? errors "no source holds zeta")))))
@@ -95,26 +95,26 @@
   (let ([home (plugins-test:scenario "commits")]
         [repository (plugins-test:commit! "moving" (list (who-plugin "eta" "eta 1")))])
     (let ([url (plugins-test:remote-url "moving")])
-      (let-values ([(status result errors) (plugins-test:start-scenario home `((source moving (git ,url)) (import (tuna) (eta))) '((eta:who)))])
+      (let-values ([(status result errors) (plugins-test:start-scenario home `((source moving (git ,url)) (import (kernel) (eta))) '((eta:who)))])
         (check-equal? '("eta 1") result)
         (check-equal? `(source moving (git ,url) (commit ,repository)) (car (plugins-test:scenario-forms home))))
       (let ([newer (plugins-test:commit! "moving" (list (who-plugin "eta" "eta 2")))])
         (let-values ([(status result errors)
-                      (plugins-test:start-scenario home `((source moving (git ,url) (commit ,repository)) (import (tuna) (eta))) '((eta:who)))])
+                      (plugins-test:start-scenario home `((source moving (git ,url) (commit ,repository)) (import (kernel) (eta))) '((eta:who)))])
           (check-equal? '("eta 1") result))
         (let-values ([(status result errors)
-                      (plugins-test:start-scenario home `((source moving (git ,url) (commit ,(plugins-test:short newer))) (import (tuna) (eta))) '((eta:who)))])
+                      (plugins-test:start-scenario home `((source moving (git ,url) (commit ,(plugins-test:short newer))) (import (kernel) (eta))) '((eta:who)))])
           (check-equal? '("eta 2") result)
           (check-equal? "" errors))))))
 
 (test "a local source is used in place, as it is on disk at each start"
   (let ([home (plugins-test:scenario "local")] [folder (plugins-test:home-path "working-tree")])
     (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text 'theta '((define (who) "theta 1"))))
-    (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (tuna) (theta))) '((theta:who)))])
+    (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (kernel) (theta))) '((theta:who)))])
       (check-equal? '("theta 1") result)
       (check-equal? "" errors))
     (plugins-test:write-file! (string-append folder "/plugins/theta/src/theta.sls") (plugins-test:module-text 'theta '((define (who) "theta 2"))))
-    (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (tuna) (theta))) '((theta:who)))])
+    (let-values ([(status result errors) (plugins-test:start-scenario home `((source mine (local ,folder)) (import (kernel) (theta))) '((theta:who)))])
       (check-equal? '("theta 2") result)
       (check-equal? '() (plugins-test:folders-in (plugins-test:store-path home "plugins"))))))
 
@@ -128,7 +128,7 @@
                    (cons "plugins/mu/tests/lib/lambda-test.sls" (plugins-test:module-text 'lambda-test '((define (x) 1))))))])
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
-                    `((source foreign (git ,(plugins-test:remote-url "foreign")) (commit ,c)) (import (tuna) (kappa)) (import (lambda)) (import (mu)))
+                    `((source foreign (git ,(plugins-test:remote-url "foreign")) (commit ,c)) (import (kernel) (kappa)) (import (lambda)) (import (mu)))
                     '((lambda:who) (top-level-bound? 'kappa:who) (top-level-bound? 'mu:who)))])
       (check-equal? 0 status)
       (check-equal? '("lambda's own" #f #f) result)
@@ -141,7 +141,7 @@
     (let ([forked (plugins-test:commit! "first-fork" (list (who-plugin "beta" "the fork's beta")))])
       (let-values ([(status result errors)
                     (plugins-test:start-scenario home
-                      `((source first (git ,(plugins-test:remote-url "first-fork")) (commit ,forked)) (import (tuna) (alpha) (beta)))
+                      `((source first (git ,(plugins-test:remote-url "first-fork")) (commit ,forked)) (import (kernel) (alpha) (beta)))
                       '((alpha:who) (beta:who) (plugins:module-source '(alpha))))])
         (check-equal? "" errors)
         (check-equal? `("first's alpha" "the fork's beta" ,(plugins-test:remote-url "first-fork")) result)))))

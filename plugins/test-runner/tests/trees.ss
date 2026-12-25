@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins process))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins process))
 
 (define (copy! from to)
   (let-values ([(status output) (run-program "cp" (list "-R" from to))])

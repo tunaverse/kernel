@@ -27,11 +27,11 @@ SYM(_binary_scheme_boot_end):
 
   DATA
   .p2align 4
-  .globl SYM(_binary_tuna_boot_start)
-  .globl SYM(_binary_tuna_boot_end)
-SYM(_binary_tuna_boot_start):
-  .incbin "tuna.boot"
-SYM(_binary_tuna_boot_end):
+  .globl SYM(_binary_program_boot_start)
+  .globl SYM(_binary_program_boot_end)
+SYM(_binary_program_boot_start):
+  .incbin "program.boot"
+SYM(_binary_program_boot_end):
 
 #if defined(__ELF__)
   .section .note.GNU-stack,"",@progbits

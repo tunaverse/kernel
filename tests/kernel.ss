@@ -1,7 +1,7 @@
-#!tuna
-(import (tuna) (test) (test-runner)
+#!kernel
+(import (kernel) (test) (test-runner)
         (rename (only (chezscheme) sleep fork-thread) (sleep chez:sleep) (fork-thread chez:fork-thread))
-        (only (tuna kernel) tuna-register-signal-handler call-reporting))
+        (only (kernel tasks) kernel-register-signal-handler call-reporting))
 
 (define (sleep-ms ms)
   (chez:sleep (make-time 'time-duration (* (mod ms 1000) 1000000) (quotient ms 1000))))
@@ -38,7 +38,7 @@
 (define (load-named name) (load-module! name))
 
 (define (write-module! name text)
-  (let ([path (string-append (getenv "HOME") "/.config/tuna/lib/" name ".sls")])
+  (let ([path (string-append (getenv "HOME") "/.config/example/lib/" name ".sls")])
     (when (file-exists? path) (delete-file path))
     (call-with-output-file path (lambda (p) (put-string p text)))))
 
@@ -251,17 +251,17 @@
     (as-test-owner (lambda () (advice-remove! report quiet)))))
 
 (test "an override replaces the definition until it is removed"
-  (write-module! "defines" "#!tuna\n(plugin defines)\n(define (g) 'defined)\n")
+  (write-module! "defines" "#!kernel\n(plugin defines)\n(define (g) 'defined)\n")
   (load-named '(defines))
   (let ([g (eval 'defines:g (environment '(defines)))])
-    (write-module! "overrides" "#!tuna\n(plugin overrides)\n(import (defines))\n(override-set! defines:g (lambda () 'overridden))\n")
+    (write-module! "overrides" "#!kernel\n(plugin overrides)\n(import (defines))\n(override-set! defines:g (lambda () 'overridden))\n")
     (load-named '(overrides))
     (check-equal? 'overridden (g))
     (as-test-owner (lambda () (override-remove! g)))
     (check-equal? 'defined (g))))
 
 (test "under advice, the definition and every advice see the procedure's caller"
-  (write-module! "recorder" "#!tuna\n(plugin recorder)\n(define (who) (current-owner))\n")
+  (write-module! "recorder" "#!kernel\n(plugin recorder)\n(define (who) (current-owner))\n")
   (load-named '(recorder))
   (let ([who (eval 'recorder:who (environment '(recorder)))]
         [first '(advice first)] [second '(advice second)] [caller '(caller)]
@@ -273,7 +273,7 @@
     (check-equal? '((second (caller)) (first (caller))) (reverse seen))))
 
 (test "a cancel never leaves a change to a definition half made"
-  (write-module! "racer" "#!tuna\n(plugin racer)\n(define (f x) (+ x 1))\n")
+  (write-module! "racer" "#!kernel\n(plugin racer)\n(define (f x) (+ x 1))\n")
   (load-named '(racer))
   (let ([f (eval 'racer:f (environment '(racer)))] [cancelled 0] [o '(racer changer)])
     (define (double f x) (* 2 (f x)))
@@ -297,23 +297,23 @@
     (check-equal? '(define) (map cadr (definition-changes f)))
     (check-equal? 2 (f 1))))
 
-(test "a module whose body raised stays failed, and so does a module that imports it, until Tuna restarts"
-  (write-module! "fuse" "#!tuna\n(plugin fuse)\n(define (x) 1)\n(car '())\n")
-  (write-module! "lit" "#!tuna\n(plugin lit)\n(import (fuse))\n(define (y) (fuse:x))\n")
+(test "a module whose body raised stays failed, and so does a module that imports it, until Example restarts"
+  (write-module! "fuse" "#!kernel\n(plugin fuse)\n(define (x) 1)\n(car '())\n")
+  (write-module! "lit" "#!kernel\n(plugin lit)\n(import (fuse))\n(define (y) (fuse:x))\n")
   (check-raises serious-condition? (load-named '(lit)))
   (next-file-tick)
-  (write-module! "fuse" "#!tuna\n(plugin fuse)\n(define (x) 2)\n")
-  (check-equal? "module ~s failed to load; fix it, then restart Tuna"
+  (write-module! "fuse" "#!kernel\n(plugin fuse)\n(define (x) 2)\n")
+  (check-equal? "module ~s failed to load; fix it, then restart Example"
     (guard (c [(message-condition? c) (condition-message c)]) (load-named '(lit))))
-  (check-equal? "module ~s failed to load; fix it, then restart Tuna"
+  (check-equal? "module ~s failed to load; fix it, then restart Example"
     (guard (c [(message-condition? c) (condition-message c)]) (load-named '(fuse))))
   (check (not (member '(lit) (loaded-modules)))))
 
 (test "a module whose first load failed to compile loads once its file is fixed"
-  (write-module! "typo" "#!tuna\n(plugin typo)\n(define (x) 1)\n(define)\n")
+  (write-module! "typo" "#!kernel\n(plugin typo)\n(define (x) 1)\n(define)\n")
   (check-raises syntax-violation? (load-named '(typo)))
   (next-file-tick)
-  (write-module! "typo" "#!tuna\n(plugin typo)\n(define (x) 2)\n")
+  (write-module! "typo" "#!kernel\n(plugin typo)\n(define (x) 2)\n")
   (load-named '(typo))
   (check-equal? 2 ((eval 'typo:x (environment '(typo))))))
 
@@ -394,7 +394,7 @@
     (check-equal? o (call-as-owner o current-owner))))
 
 (test "changes made on another thread raise and change nothing"
-  (write-module! "ledger" "#!tuna\n(plugin ledger)\n(define (g) 'g)\n")
+  (write-module! "ledger" "#!kernel\n(plugin ledger)\n(define (g) 'g)\n")
   (load-named '(ledger))
   (let ([f (eval 'ledger:g (environment '(ledger)))])
     (check-equal? "only the main thread changes owners and modules"
@@ -405,7 +405,7 @@
     (check-equal? f (let ([g #f]) (join-task (fork-task (lambda (restore) (set! g (eval 'ledger:g (environment '(ledger))))))) g))))
 
 (test "a body that raises when Chez invokes it, outside a load, leaves its module failed and the task acting as before"
-  (write-module! "evalboom" "#!tuna\n(plugin evalboom)\n(define (x) 1)\n(call-as-owner '(evalboom inner) (lambda () (car '())))\n")
+  (write-module! "evalboom" "#!kernel\n(plugin evalboom)\n(define (x) 1)\n(call-as-owner '(evalboom inner) (lambda () (car '())))\n")
   (let ([before (current-owner)])
     (check-raises serious-condition? (eval '(evalboom:x) (environment '(evalboom))))
     (check-equal? before (current-owner))
@@ -452,8 +452,8 @@
     (check-equal? before seen)))
 
 (test "a module's % procedures are not exported, so no import reaches them, and the top level binds them"
-  (write-module! "hidden" "#!tuna\n(plugin hidden)\n(define (%helper) 'helped)\n(define (shown) (%helper))\n")
-  (write-module! "peeker" "#!tuna\n(plugin peeker)\n(import (hidden))\n(define (peek) (hidden:%helper))\n")
+  (write-module! "hidden" "#!kernel\n(plugin hidden)\n(define (%helper) 'helped)\n(define (shown) (%helper))\n")
+  (write-module! "peeker" "#!kernel\n(plugin peeker)\n(import (hidden))\n(define (peek) (hidden:%helper))\n")
   (load-named '(hidden))
   (check (memq 'hidden:shown (library-exports '(hidden))))
   (check (not (memq 'hidden:%helper (library-exports '(hidden)))))
@@ -463,7 +463,7 @@
 (test "a first stop that lands in with-mutex's winders still releases the mutex"
   (write-module! "locker"
     (string-append
-      "#!tuna\n(plugin locker)\n"
+      "#!kernel\n(plugin locker)\n"
       "(define (hammer m) (fork-task (lambda (restore) (let loop () (with-mutex m (void)) (loop)))))\n"
       "(define (escape m) (fork-task (lambda (restore) (let loop () (call/cc (lambda (k) (with-mutex m (k #f)))) (loop)))))\n"))
   (load-named '(locker))
@@ -528,7 +528,7 @@
 (test "a stop lets the winder it lands in finish, and a further stop skips it"
   (write-module! "winders"
     (string-append
-      "#!tuna\n(plugin winders)\n"
+      "#!kernel\n(plugin winders)\n"
       "(define (slow-in log sent) (fork-task (lambda (restore) (dynamic-wind (lambda () (set-box! log 'entering) (let loop () (unless (unbox sent) (loop))) (set-box! log '(in))) (lambda () (let loop () (loop))) (lambda () (set-box! log (cons 'out (unbox log))))))))\n"
       "(define (stuck log) (fork-task (lambda (restore) (dynamic-wind (lambda () (set-box! log 'in) (let loop () (loop))) void void))))\n"))
   (load-named '(winders))
@@ -548,7 +548,7 @@
       (check-equal? '(stopped #f) (ended t)))))
 
 (test "removing one advice from the middle keeps the others and their order"
-  (write-module! "middle" "#!tuna\n(plugin middle)\n(define (g) '())\n")
+  (write-module! "middle" "#!kernel\n(plugin middle)\n(define (g) '())\n")
   (load-named '(middle))
   (let ([g (eval 'middle:g (environment '(middle)))] [o '(middle owner)])
     (define (layer name) (lambda (next) (cons name (next))))
@@ -560,7 +560,7 @@
       (check-equal? (list c a) (map caddr (filter (lambda (change) (eq? 'advice (cadr change))) (definition-changes g)))))))
 
 (test "an owner's second override replaces its first"
-  (write-module! "overridden" "#!tuna\n(plugin overridden)\n(define (g) 'defined)\n")
+  (write-module! "overridden" "#!kernel\n(plugin overridden)\n(define (g) 'defined)\n")
   (load-named '(overridden))
   (let ([g (eval 'overridden:g (environment '(overridden)))] [o '(overrider)])
     (call-as-owner o (lambda () (override-set! g (lambda () 'first)) (override-set! g (lambda () 'second))))
@@ -624,7 +624,7 @@
     (check-equal? '(returned (went-on)) (ended (spawn-task (lambda (restore) 'went-on))))))
 
 (test "a task paused in advice goes on as the owner it acted for when resumed"
-  (write-module! "pausing" "#!tuna\n(plugin pausing)\n(define (g) (current-owner))\n")
+  (write-module! "pausing" "#!kernel\n(plugin pausing)\n(define (g) (current-owner))\n")
   (load-named '(pausing))
   (let ([g (eval 'pausing:g (environment '(pausing)))] [o '(pausing adviser)] [caller '(pausing caller)] [seen #f])
     (call-as-owner o
@@ -655,12 +655,12 @@
          [write! (lambda (folder text)
                    (call-with-output-file (string-append folder "/rootsmade.sls") (lambda (p) (put-string p text))))])
     (for-each mkdir (list (path-parent earlier) earlier later))
-    (write! later "#!tuna\n(plugin rootsmade)\n(define (where) 'later)\n")
+    (write! later "#!kernel\n(plugin rootsmade)\n(define (where) 'later)\n")
     (library-directories (cons* (cons earlier (string-append earlier "-objects"))
                                 (cons later (string-append later "-objects"))
                                 outer))
     (check-equal? (string-append later "/rootsmade.sls") (module-file '(rootsmade)))
-    (write! earlier "#!tuna\n(plugin rootsmade)\n(define (where) 'earlier)\n")
+    (write! earlier "#!kernel\n(plugin rootsmade)\n(define (where) 'earlier)\n")
     (check-equal? (string-append later "/rootsmade.sls") (module-file '(rootsmade)))
     (load-module! '(rootsmade))
     (check-equal? 'later ((eval 'rootsmade:where (interaction-environment))))

@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (plugin (plugins-test remotes))
 (import (plugins-test))
 
@@ -63,7 +63,7 @@
                            '((library (extra) (export extra) (import (chezscheme)) (define (extra) "extra"))))))))]
     [("chez-manifested")
      (list (plugins-test:commit! name
-             (list (cons "tuna.manifest" "(library chez-adder (local \"/tmp\"))\n")
+             (list (cons "kernel.manifest" "(library chez-adder (local \"/tmp\"))\n")
                    (cons "src/manifested.sls"
                          (plugins-test:forms-text
                            '((library (manifested) (export manifested) (import (chezscheme)) (define (manifested) "manifested"))))))))]
@@ -74,18 +74,18 @@
     [("odd") (list (plugins-test:commit! name (adder-user "odd" 1 '((define (version) (adder-version))))))]
     [("broken-manifest")
      (list (plugins-test:commit! name
-             (cons (cons "tuna.manifest" "(library chez-adder (local \"/tmp\"))\n")
+             (cons (cons "kernel.manifest" "(library chez-adder (local \"/tmp\"))\n")
                    (main "broken-manifest" '((define (name) 'broken-manifest))))))]
     [("uses-extra")
      (list (plugins-test:commit! name
-             (cons (cons "tuna.manifest"
+             (cons (cons "kernel.manifest"
                          (plugins-test:forms-text
                            `((library chez-extra (git ,(url "chez-extra")) (commit ,(plugins-test:short (car (commits "chez-extra"))))
                                (library-directories ("src" . "build/obj/src")) (build)))))
                    (main "uses-extra" '((define (name) 'uses-extra))))))]
     [("uses-manifested")
      (list (plugins-test:commit! name
-             (cons (cons "tuna.manifest"
+             (cons (cons "kernel.manifest"
                          (plugins-test:forms-text
                            `((library chez-manifested (git ,(url "chez-manifested")) (commit ,(plugins-test:short (car (commits "chez-manifested"))))
                                (library-directories ("src" . "build/obj/src")) (build)))))
@@ -97,5 +97,5 @@
      (library-directories ("src" . "build/obj/src")) (build "make" "native")))
 
 (define (adder-user name index forms)
-  (cons (cons "tuna.manifest" (plugins-test:forms-text (list (adder-line (list-ref (commits "chez-adder") index)))))
+  (cons (cons "kernel.manifest" (plugins-test:forms-text (list (adder-line (list-ref (commits "chez-adder") index)))))
         (main name (cons '(import (adder)) forms))))

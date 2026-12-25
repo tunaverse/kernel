@@ -1,12 +1,12 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test) (plugins-test remotes))
 
 (define loaded-calls 0)
 (define (count-loaded next) (set! loaded-calls (+ loaded-calls 1)) (next))
 
 (plugins-test:write-lib-module! '(greet) '((define (text name) (string-append "Hello, " name "!"))))
 (advice-add! plugins:configuration-loaded count-loaded)
-(plugins-test:load-configuration! '((import (tuna) (greet)) (define configured 'yes)))
+(plugins-test:load-configuration! '((import (kernel) (greet)) (define configured 'yes)))
 
 (test "configuration-loaded is called once the configuration has been evaluated, and configuration-file names it"
   (check-equal? 1 loaded-calls)
@@ -25,12 +25,12 @@
       (check-equal? 'went-on value)
       (check-equal? '("careful") (map plugins-test:message reports)))))
 
-(test "module-source names a module's plugin by the address of its repository or local folder, a source's included, user for lib/, and tuna for the program's own"
+(test "module-source names a module's plugin by the address of its repository or local folder, a source's included, user for lib/, and example for the program's own"
   (plugins-test:at-repl `(use-plugin vertico (git ,(plugins-test/remotes:url "vertico"))))
   (check-equal? (plugins-test/remotes:url "vertico") (plugins:module-source '(vertico)))
   (check-equal? 'user (plugins:module-source '(greet)))
-  (check-equal? (cadr (assq 'local (cddr (car (plugins-test:run-sources))))) (plugins:module-source '(test-runner)))
-  (check-equal? 'tuna (plugins:module-source '(plugins))))
+  (check-equal? (cadr (assq 'local (cddr (car (plugins-test:run-sources))))) (plugins:module-source '(hooks)))
+  (check-equal? 'example (plugins:module-source '(plugins))))
 
 (test "install! refuses a name no source holds, and a local plugin is never updated"
   (check-equal? "no source holds nowhere" (plugins-test:raised-message (lambda () (plugins:install! 'nowhere))))

@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test-runner) (exit log) (exit keeper) (exit user))
+#!kernel
+(import (kernel) (test-runner) (exit log) (exit keeper) (exit user))
 
 (on-exit (lambda () (exit/log:note! "configuration exiting")))
 

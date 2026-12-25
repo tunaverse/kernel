@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins) (plugins-test) (test-runner))
+#!kernel
+(import (kernel) (test) (plugins) (plugins-test) (test-runner))
 
 (unless (eq? plugins:system 'linux) (test-runner:skip-file "only Linux limits the length of one argument"))
 

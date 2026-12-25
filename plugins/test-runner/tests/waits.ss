@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner))
+#!kernel
+(import (kernel) (test) (test-runner))
 
 (define (raised thunk) (guard (c [#t c]) (thunk) #f))
 

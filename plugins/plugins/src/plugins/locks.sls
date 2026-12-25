@@ -4,11 +4,11 @@
 
   ;; The descriptor is close-on-exec from the open on: git and builds run
   ;; through system on other threads, and a child holding an inherited
-  ;; lock would outlive a crashed Tuna. Chez's own file ports never set it.
+  ;; lock would outlive a crashed process. Chez's own file ports never set it.
   ;; open's mode is a variadic argument, which Apple's arm64 passes where a
   ;; fixed one would not be read.
   (define c-open (begin (load-shared-object #f) (foreign-procedure (__varargs_after 2) __errno "open" (string int int) int)))
-  ;; Waiting for another Tuna's build takes minutes, and a blocking foreign
+  ;; Waiting for another process's build takes minutes, and a blocking foreign
   ;; call that is not collect-safe stops every thread at the next
   ;; collection.
   (define c-flock (foreign-procedure __collect_safe __errno "flock" (int int) int))

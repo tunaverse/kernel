@@ -139,8 +139,27 @@
       (and (git-succeeds? "-C" bare "cat-file" "-e" object)
            (git-output 'use-plugin url "-C" bare "cat-file" "blob" object))))
 
+  ;; The first line of each file a commit's plugins/*/src holds, where it
+  ;; starts with #!: one git process reads them all.
+  (define (repository-first-lines who store url commit)
+    (let ([found (make-hashtable string-hash string=?)])
+      (let-values ([(status output)
+                    ;; Settings, since an older git refuses a flag it does not know.
+                    (run-git (list "-C" (repository-path store url) "-c" "grep.column=false" "-c" "grep.fullName=true"
+                                   "grep" "--no-color" "-n" "-I" "-e" "^#!" commit "--" ":(glob)plugins/*/src/*"))])
+        ;; 1 is no match.
+        (unless (memv status '(0 1)) (errorf who "git failed for ~a: ~a" url (trimmed output)))
+        (for-each
+          (lambda (line)
+            ;; COMMIT:PATH:NUMBER:TEXT
+            (let ([parts (string-split line #\:)])
+              (when (string=? (caddr parts) "1") (hashtable-set! found (cadr parts) (cadddr parts)))))
+          (lines output)))
+      found))
+
   (define (repository-listing who store url commit extensions)
-    (let ([trees (make-hashtable string-hash string=?)] [mains (make-hashtable string-hash string=?)])
+    (let ([trees (make-hashtable string-hash string=?)] [mains (make-hashtable string-hash string=?)]
+          [first-lines (repository-first-lines who store url commit)])
       (for-each
         (lambda (line)
           (let* ([tab (let loop ([i 0]) (if (char=? (string-ref line i) #\tab) i (loop (fx+ i 1))))]
@@ -152,10 +171,12 @@
                (hashtable-set! trees (cadr parts) (caddr fields))]
               [(and (fx= (length parts) 4) (string=? (caddr parts) "src")
                     (member (cadddr parts) (map (lambda (extension) (string-append (cadr parts) extension)) extensions)))
-               (hashtable-set! mains (cadr parts) #t)])))
+               (hashtable-set! mains (cadr parts) (hashtable-ref first-lines path #f))])))
         (lines (git-output who url "-C" (repository-path store url) "ls-tree" "-r" "-t" "--full-tree" commit "--" "plugins")))
       (filter values
-        (map (lambda (name) (and (hashtable-contains? mains name) (cons (string->symbol name) (hashtable-ref trees name #f))))
+        (map (lambda (name)
+               (and (hashtable-contains? mains name)
+                    (list (string->symbol name) (hashtable-ref trees name #f) (hashtable-ref mains name #f))))
              (vector->list (hashtable-keys trees))))))
 
   (define (commit-contains? store url ancestor commit)
@@ -172,11 +193,11 @@
   ;;; Folders in the store
 
   ;; Each folder has two lock files and a mark: FOLDER.build.lock is held
-  ;; exclusive by the one Tuna filling it, FOLDER.lock shared by every
-  ;; Tuna running from it, and FOLDER.built says it is complete. With one
-  ;; lock for both, a builder would wait for every Tuna running from the
+  ;; exclusive by the one process filling it, FOLDER.lock shared by every
+  ;; process running from it, and FOLDER.built says it is complete. With one
+  ;; lock for both, a builder would wait for every process running from the
   ;; folder to exit. The mark is looked at again after each lock is taken,
-  ;; since another Tuna may have built or pruned the folder meanwhile.
+  ;; since another process may have built or pruned the folder meanwhile.
   (define (built-mark folder) (string-append folder ".built"))
 
   (define (entry-built? folder) (file-exists? (built-mark folder)))
@@ -206,10 +227,10 @@
                     use
                     (begin (unlock-file! use) #f))))))
 
-  ;; Only a folder no Tuna runs from or builds is deleted; the lock files
-  ;; stay, since a Tuna that opened one before its deletion would lock a
-  ;; file no other Tuna sees. clean! deletes what belongs with the folder
-  ;; outside it, under both locks, so no filling Tuna is using it.
+  ;; Only a folder no process runs from or builds is deleted; the lock files
+  ;; stay, since a process that opened one before its deletion would lock a
+  ;; file no other process sees. clean! deletes what belongs with the folder
+  ;; outside it, under both locks, so no filling process is using it.
   (define prune-entry!
     (case-lambda
       [(folder) (prune-entry! folder (lambda (folder) (void)))]

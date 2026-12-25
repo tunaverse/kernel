@@ -9,16 +9,16 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-#include "tuna.h"
+#include "host.h"
 
-/* Descriptors Tuna left open without close-on-exec, such as a listening
+/* Descriptors the program left open without close-on-exec, such as a listening
    socket, would keep their files and ports from the program started again;
    a blocked signal would stay blocked in it. */
 static int restart(const char *program, const char *argv[]) {
   sigset_t none;
   sigemptyset(&none);
   sigprocmask(SIG_SETMASK, &none, NULL);
-  /* Marked rather than closed, since Tuna's other threads may still run
+  /* Marked rather than closed, since the program's other threads may still run
      until the exec and reuse a closed number; Linux before 5.11 cannot
      mark them. */
 #ifdef __linux__
@@ -27,7 +27,7 @@ static int restart(const char *program, const char *argv[]) {
   for (int fd = getdtablesize() - 1; fd >= 3; fd--) fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
   execv(program, (char *const *)argv);
-  perror("tuna: restart");
+  perror(program);
   return 1;
 }
 
@@ -41,6 +41,6 @@ int main(int argc, const char *argv[]) {
   const char *self = "/proc/self/exe";
 #endif
   const char *program = self && realpath(self, resolved) ? resolved : argv[0];
-  int status = tuna_run(program, argc, argv);
-  return tuna_restart_requested() ? restart(program, argv) : status;
+  int status = host_run(program, argc, argv);
+  return host_restart_requested() ? restart(program, argv) : status;
 }

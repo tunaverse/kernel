@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins)
+#!kernel
+(import (kernel) (test) (test-runner) (plugins)
         (rename (only (chezscheme) sleep) (sleep chez:sleep)))
 
 (define (in-thread thunk)
@@ -38,7 +38,7 @@
           (errorf 'spin-until "~s did not hold within 30 s" done?))
         (loop)))))
 
-(test "a thread a module forks acts for the module, even when it first calls Tuna while the main thread runs"
+(test "a thread a module forks acts for the module, even when it first calls Example while the main thread runs"
   (load-module! '(main-thread forker))
   (let ([env (environment '(main-thread forker))])
     (set-box! (eval 'main-thread/forker:go env) #t)
@@ -130,9 +130,9 @@
 (test "the configuration loads as a task, which may pause"
   (let ([home (string-append (getenv "HOME") "/configured")])
     (test-runner:make-home! home)
-    (call-with-output-file (string-append home "/.config/tuna/init.ss")
+    (call-with-output-file (string-append home "/.config/example/init.ss")
       (lambda (p)
-        (put-string p "(import (tuna))\n(define configuration-task (current-task))\n")
+        (put-string p "(import (kernel))\n(define configuration-task (current-task))\n")
         (put-string p "(define answer (suspend (lambda (resume) (spawn-task (lambda (restore) (resume (lambda () 42)))))))\n"))
       'append)
     (let-values ([(status errors) (test-runner:run-file "main-thread-files/paused-configuration.ss" home)])

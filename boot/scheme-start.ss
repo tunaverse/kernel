@@ -1,4 +1,4 @@
-(import (chezscheme) (tuna main) (only (tuna) spawn-task load-module! report))
+(import (chezscheme) (kernel main) (only (kernel) spawn-task load-module! report))
 
 ;; Empty in the program that compiles them.
 (define-syntax carried-objects
@@ -29,6 +29,6 @@
 (scheme-start
   (lambda (program . arguments)
     (spawn-task (lambda (restore) (run-carried! arguments)))
-    ;; Tuna's libraries and those in lib are all in the boot file, so none is
+    ;; The program's libraries and those in lib are all in the boot file, so none is
     ;; looked for on disk.
     (main program arguments '())))

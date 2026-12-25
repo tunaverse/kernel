@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner))
+#!kernel
+(import (kernel) (test) (test-runner))
 
 (let ([folder (getenv "TOGETHER")])
   (call-with-output-file (string-append folder "/second") (lambda (p) (void)))

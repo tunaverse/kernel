@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test))
 
 (plugins-test:write-lib-module! '(boom) '((define (x) 1) (error 'boom "failed")))
 (plugins-test:write-lib-module! '(spell)
@@ -13,7 +13,7 @@
 (plugins-test:write-lib-module! '(saver) '((define (save! path) path)))
 
 (define configuration
-  '((import (tuna))
+  '((import (kernel))
     (import (spell) (saver) (magit))
     (define spell:dictionary-path (lambda () "/home/groucho/words"))
     (define magit/git:run (lambda () 'mine))
@@ -77,11 +77,11 @@
   (check-equal? 'extra-y (plugins-test:at-repl 'magit/extra:y)))
 
 (plugins-test:write-lib-module! '(greet) '((define (text name) (string-append "Hello, " name "!"))))
-(plugins-test:load-configuration! '((import (tuna) (greet))))
+(plugins-test:load-configuration! '((import (kernel) (greet))))
 
 (test "the configuration's own code reads it again, which evaluates its forms again"
-  (plugins-test:load-configuration! '((import (tuna) (plugins)) (define generation 1)))
-  (plugins-test:write-configuration! '((import (tuna) (plugins)) (define generation 2)))
+  (plugins-test:load-configuration! '((import (kernel) (plugins)) (define generation 1)))
+  (plugins-test:write-configuration! '((import (kernel) (plugins)) (define generation 2)))
   (check-equal? '()
     (test-runner:reports-during (lambda () (plugins-test:as-configuration '(plugins:load-configuration!)))))
   (check-equal? 2 (plugins-test:at-repl 'generation)))
@@ -91,11 +91,11 @@
          [folder (plugins-test:scenario-file home "src" "counter")])
     (plugins-test:write-module! (string-append folder "/src") '(counter)
       '((define %count (box 0)) (define (next!) (set-box! %count (+ 1 (unbox %count))) (unbox %count))))
-    (plugins-test:write-module! (plugins-test:scenario-file home ".config" "tuna" "lib") '(later) '((define x 'loaded)))
+    (plugins-test:write-module! (plugins-test:scenario-file home ".config" "example" "lib") '(later) '((define x 'loaded)))
     (let-values ([(status result errors)
                   (plugins-test:start-scenario home
                     `((import (plugins nosuch))
-                      (import (tuna) (plugins))
+                      (import (kernel) (plugins))
                       (use-plugin counter (local ,folder) (config (counter:next!)))
                       (import (counter nosuch))
                       (import (counter counter))

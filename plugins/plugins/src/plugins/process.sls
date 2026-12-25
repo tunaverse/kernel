@@ -4,7 +4,7 @@
 
   ;; Chez's system keeps the exit status, which open-process-ports loses to
   ;; the collector, and it lets other threads collect while it waits; glibc
-  ;; spawns the shell without copying Tuna's heap. The output goes through
+  ;; spawns the shell without copying the program's heap. The output goes through
   ;; a file because system gives the child no pipe.
   (define (run-program program arguments)
     (run 'run-program program arguments "2>&1"))
@@ -18,7 +18,7 @@
             (values status output (read-output errors))))
         (lambda () (delete-file errors #f)))))
 
-  ;; Its standard error is Tuna's own, so what it shows there, such as its
+  ;; Its standard error is the program's own, so what it shows there, such as its
   ;; progress, reaches the user as it happens.
   (define (run-program-showing-errors program arguments)
     (run 'run-program-showing-errors program arguments ""))
@@ -38,7 +38,7 @@
             (values status (read-output output))))
         (lambda () (delete-file output #f)))))
 
-  ;; A folder of Tuna's own, so no other user can place a file or a link
+  ;; A folder of the program's own, so no other user can place a file or a link
   ;; under the name the shell writes to.
   (define output-folder #f)
 

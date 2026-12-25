@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test) (test-runner) (plugins) (plugins scripts) (plugins-test))
 
 (define (run-text text path)
@@ -26,7 +26,7 @@
 (define value plugins-test:at-repl)
 
 (define (file-raises name text)
-  (let ([path (plugins-test:home-path ".config" "tuna" "lib" (format "~a.sls" name))])
+  (let ([path (plugins-test:home-path ".config" "example" "lib" (format "~a.sls" name))])
     (plugins-test:write-file! path text)
     (guard (c [(not (cancelled? c)) (list (condition-message c) (cddr* (plugins-test:reported-position c)))])
       (value `(import (,name)))
@@ -76,7 +76,7 @@
     (raised "(plugin tally\n  (define count 0)\n  (define (bump) (set! count (+ count 1)) count))\n"))
   (check-equal? '(before 0) (value '(list (tally:bump) tally:count)))
   (check-equal? (list (refused 'count) '(4 22))
-    (file-raises 'assigns "#!tuna\n(plugin assigns)\n(define count 0)\n(define (bump) (set! count (+ count 1)) count)\n")))
+    (file-raises 'assigns "#!kernel\n(plugin assigns)\n(define count 0)\n(define (bump) (set! count (+ count 1)) count)\n")))
 
 (test "a mistake leaves the plugin that runs, whatever its form is evaluated through and whatever Chez finds it by"
   (value '(define-syntax tally-again (syntax-rules () [(_ name form ...) (plugin name form ...)])))
@@ -122,7 +122,7 @@
 
 (define far '((define (who) 'file)))
 (plugins-test:write-lib-module! '(far) far)
-(define far-file (plugins-test:home-path ".config" "tuna" "lib" "far.sls"))
+(define far-file (plugins-test:home-path ".config" "example" "lib" "far.sls"))
 
 (test "a form that takes a plugin file's name, or a library's, is refused, whatever it is evaluated through"
   (define (refused? form) (guard (c [(syntax-violation? c) (eq? 'plugin (condition-who c))]) (value form) #f))
@@ -138,7 +138,7 @@
   (check-equal? 'file (value '(begin (import (far)) (far:who))))
   (check (all-refused?))
   (check-equal? 'file (value '(far:who)))
-  (check (refused? '(plugin tuna (define (x) 1))))
+  (check (refused? '(plugin example (define (x) 1))))
   (check (refused? '(plugin chezscheme (define (x) 1))))
   (check (refused? '(plugin plugins (define (x) 1)))))
 
@@ -174,23 +174,23 @@
   (check-equal? (list heading-message '(1 1)) (raised "(plugin (define x 1))\n")))
 
 (test "a whole text that starts with (plugin name) is that plugin; anywhere else the heading is refused"
-  (run-text "#!tuna\n(plugin whole)\n(define (f) 'whole)\n(define (g) (list (f)))\n" "whole.ss")
+  (run-text "#!kernel\n(plugin whole)\n(define (f) 'whole)\n(define (g) (list (f)))\n" "whole.ss")
   (check-equal? '(whole) (value '(begin (import (whole)) (whole:g))))
   (check-equal? (list heading-message '(2 1)) (raised "(define x 1)\n(plugin late)\n(define y 1)\n"))
-  (check-equal? (list misplaced '(3 2)) (raised "#!tuna\n(plugin early)\n(plugin late)\n"))
-  (check-equal? '("invalid syntax" (4 3)) (raised "#!tuna\n(plugin wrong)\n(define (f)\n  (if))\n")))
+  (check-equal? (list misplaced '(3 2)) (raised "#!kernel\n(plugin early)\n(plugin late)\n"))
+  (check-equal? '("invalid syntax" (4 3)) (raised "#!kernel\n(plugin wrong)\n(define (f)\n  (if))\n")))
 
 (test "a plugin's file starts with its own name's heading"
-  (check-equal? '("a file imported as (misnamed) starts with (plugin misnamed), not" (2 9)) (file-raises 'misnamed "#!tuna\n(plugin other)\n(define (f) 1)\n"))
+  (check-equal? '("a file imported as (misnamed) starts with (plugin misnamed), not" (2 9)) (file-raises 'misnamed "#!kernel\n(plugin other)\n(define (f) 1)\n"))
   (check-equal? '("a file imported as (headless) starts with (plugin headless), not" (2 1))
-    (file-raises 'headless "#!tuna\n(define (f) 1)\n"))
+    (file-raises 'headless "#!kernel\n(define (f) 1)\n"))
   (check-equal? '("a file imported as (wrapped) starts with (plugin wrapped), not" (2 1))
-    (file-raises 'wrapped "#!tuna\n(plugin wrapped\n  (define (f) 1))\n"))
-  (check-equal? '("a file imported as (nameless) starts with (plugin nameless), not" (2 1)) (file-raises 'nameless "#!tuna\n(plugin)\n(define (f) 1)\n"))
-  (check-equal? '("a file imported as (unnamed) starts with (plugin unnamed), not" (2 1)) (file-raises 'unnamed "#!tuna\n(plugin (define (f) 1))\n"))
-  (check-equal? (format "~a: a file imported as (empty) starts with (plugin empty), not ()" (plugins-test:home-path ".config" "tuna" "lib" "empty.sls"))
+    (file-raises 'wrapped "#!kernel\n(plugin wrapped\n  (define (f) 1))\n"))
+  (check-equal? '("a file imported as (nameless) starts with (plugin nameless), not" (2 1)) (file-raises 'nameless "#!kernel\n(plugin)\n(define (f) 1)\n"))
+  (check-equal? '("a file imported as (unnamed) starts with (plugin unnamed), not" (2 1)) (file-raises 'unnamed "#!kernel\n(plugin (define (f) 1))\n"))
+  (check-equal? (format "~a: a file imported as (empty) starts with (plugin empty), not ()" (plugins-test:home-path ".config" "example" "lib" "empty.sls"))
     (begin
-      (file-raises 'empty "#!tuna\n")
+      (file-raises 'empty "#!kernel\n")
       (guard (c [(condition? c) (reported-text c)]) (value '(import (empty)))))))
 
 (test "load reads a script with a language line or without, a form at a time, and a use-plugin line in it means what it does in the configuration"
@@ -200,8 +200,8 @@
       (lambda (line name)
         (load-text (format "~a(plugin ~a)\n(define (who) '~a)\n" line name name))
         (check-equal? name (value `(begin (import (,name)) (,(string->symbol (format "~a:who" name)))))))
-      '("#!tuna\n" "" ";; no language line\n") '(lined unlined commented))
-    (load-text "#!tuna\n(define loaded (counter:next!))\n(define after (list loaded))\n")
+      '("#!kernel\n" "" ";; no language line\n") '(lined unlined commented))
+    (load-text "#!kernel\n(define loaded (counter:next!))\n(define after (list loaded))\n")
     (check-equal? '(6) (value 'after))
     (for-each
       (lambda (line)
@@ -211,11 +211,11 @@
                       (load-text (string-append line "(use-plugin counter (config (define configured (counter:next!)) (car '())))\n(define loaded 'after-it)\n"))))))
         (check-equal? '(6 after-it) (value '(list configured loaded)))
         (value '(define configured #f)))
-      '("#!tuna\n" ""))))
+      '("#!kernel\n" ""))))
 
 (test "the configuration has use-plugin with no import, loses only the forms that fail, and is no plugin"
   (plugins-test:write-file! (plugins-test:configuration-path)
-    (string-append "#!tuna\n(plugin settings)\n(plugin tools (import (plugins-test)) (define (note x) (plugins-test:note! x)))\n"
+    (string-append "#!kernel\n(plugin settings)\n(plugin tools (import (plugins-test)) (define (note x) (plugins-test:note! x)))\n"
       "(use-plugin tools (config (tools:note 1) (car '()) (tools:note 2)))\n(define x)\n"))
   (check-equal? '(2 4) (map plugins-test:reported-line (test-runner:reports-during plugins:load-configuration!)))
   (check-equal? '(1 2) (plugins-test:take-notes!)))

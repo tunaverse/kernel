@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins))
+#!kernel
+(import (kernel) (test) (plugins))
 
 (define (write-file! path text)
   (let make ([folder (path-parent path)])
@@ -13,9 +13,9 @@
   (write-file! (format "~a/mine/plugins/~a/src/~a.sls" (getenv "HOME") name name) text))
 
 (install-local! "spell"
-  "#!tuna\n(plugin spell)\n(define (language) \"en\")\n(define (dictionary-path) (string-append \"/usr/share/dict/\" (language)))\n")
-(install-local! "proofing" "#!tuna\n(plugin proofing)\n(import (spell))\n(override-set! spell:language (lambda () \"proofing\"))\n")
-(install-local! "proofing2" "#!tuna\n(plugin proofing2)\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"proofing2\"))\n")
+  "#!kernel\n(plugin spell)\n(define (language) \"en\")\n(define (dictionary-path) (string-append \"/usr/share/dict/\" (language)))\n")
+(install-local! "proofing" "#!kernel\n(plugin proofing)\n(import (spell))\n(override-set! spell:language (lambda () \"proofing\"))\n")
+(install-local! "proofing2" "#!kernel\n(plugin proofing2)\n(import (spell) (groucho words))\n(override-set! spell:language (lambda () \"proofing2\"))\n")
 
 (at-repl `(source mine (local ,(string-append (getenv "HOME") "/mine"))))
 

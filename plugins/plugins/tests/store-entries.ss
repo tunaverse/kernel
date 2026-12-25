@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test) (plugins store) (plugins locks))
 
 (define folder (string-append (getenv "HOME") "/entries/one"))

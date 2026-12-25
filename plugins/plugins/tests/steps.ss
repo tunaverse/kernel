@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (plugins-test) (plugins process)
+#!kernel
+(import (kernel) (test) (plugins-test) (plugins process)
         (only (process) open-pty pty-input-port pty-close! spawn-process process-options process-wait process-signal!))
 
 ;; A remote's submodule over file:// is refused unless allowed; the same
@@ -29,7 +29,7 @@
       (plugins-test:git! (string-append folder "/sub") "checkout" "-q" pinned)
       (let ([commit (plugins-test:commit! name '())])
         (plugins-test:commit! (string-append name "-user")
-          (list (cons "tuna.manifest"
+          (list (cons "kernel.manifest"
                       (plugins-test:forms-text
                         `((library ,(string->symbol name) (git ,(plugins-test:remote-url name)) (commit ,commit)))))
                 (cons (format "src/~a-user.sls" name) (plugins-test:module-text (string->symbol (format "~a-user" name)) '((define (who) "user"))))))
@@ -38,7 +38,7 @@
 (define (scenario-using! name)
   (let ([home (plugins-test:scenario name)])
     (plugins-test:write-scenario-init! home
-      `((import (tuna)) (use-plugin ,(string->symbol (string-append name "-user")) (git ,(plugins-test:remote-url (string-append name "-user"))))))
+      `((import (kernel)) (use-plugin ,(string->symbol (string-append name "-user")) (git ,(plugins-test:remote-url (string-append name "-user"))))))
     home))
 
 (define (submodule-folder home name commit)
@@ -48,7 +48,7 @@
   (let-values ([(status output) (run-program "git" (cons* "-C" folder arguments))])
     (plugins-test:string-trim output)))
 
-(test "tuna --install shows each step as a plain line where standard error is no terminal, fetches a library's submodule at its pinned commit alone, and ends with a summary"
+(test "example --install shows each step as a plain line where standard error is no terminal, fetches a library's submodule at its pinned commit alone, and ends with a summary"
   (let-values ([(commit pinned) (library-with-submodule! "steps-plain" '((display "compiling part one\n")))])
     (let ([home (scenario-using! "steps-plain")])
       (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f file-allowed)])
@@ -88,7 +88,7 @@
   (let ([home (scenario-using! "steps-failing")])
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f file-allowed)])
       (check-equal? 1 status)
-      (let ([log (plugins-test:scenario-file home ".cache" "tuna" "builds" "libraries" "steps-failing.log")])
+      (let ([log (plugins-test:scenario-file home ".cache" "example" "builds" "libraries" "steps-failing.log")])
         (check (plugins-test:contains? errors "      Failed steps-failing  "))
         (check (plugins-test:contains? errors "compiling part one\nerror: part two is broken\n"))
         (check (plugins-test:contains? errors (string-append "         Log " log "\n")))
@@ -122,7 +122,7 @@
       [(string=? part (substring text i (+ i (string-length part)))) i]
       [else (loop (- i 1))])))
 
-(test "on a terminal tuna --install draws a live region with a count and a timer, then leaves the finished steps' lines"
+(test "on a terminal example --install draws a live region with a count and a timer, then leaves the finished steps' lines"
   (library-with-submodule! "steps-live" '((sleep (make-time 'time-duration 0 2))))
   (let-values ([(p pty) (terminal-install (scenario-using! "steps-live"))])
     (let ([text (rest-of-pty pty)])
@@ -135,7 +135,7 @@
       (check (plugins-test:contains? text "Finished\x1b;[0m 1 plugin and 1 library  ")))))
 
 ;; The build runs on, holding the terminal, until its sleep ends.
-(test "SIGTERM during tuna --install on a terminal erases the live region before Tuna ends"
+(test "SIGTERM during example --install on a terminal erases the live region before Example ends"
   (library-with-submodule! "steps-term" '((sleep (make-time 'time-duration 0 4))))
   (let-values ([(p pty) (terminal-install (scenario-using! "steps-term"))])
     (let ([region-row "Installing\x1b;[0m plugins and libraries "])
@@ -159,7 +159,7 @@
   (plugin-repository! name '((define (who) "first")))
   (let ([home (plugins-test:scenario name)])
     (plugins-test:write-scenario-init! home
-      `((import (tuna)) (use-plugin ,(string->symbol name) (git ,(plugins-test:remote-url name)))))
+      `((import (kernel)) (use-plugin ,(string->symbol name) (git ,(plugins-test:remote-url name)))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--install") #f file-allowed)])
       (check-equal? 0 status))
     home))
@@ -169,7 +169,7 @@
                     (plugins-test:scenario-forms home))])
     (cadr (assq 'commit (cddr line)))))
 
-(test "tuna --update shows its check as plain lines: the check for updates, the changes, the new configuration's install, and what it wrote"
+(test "example --update shows its check as plain lines: the check for updates, the changes, the new configuration's install, and what it wrote"
   (let* ([home (installed-scenario! "steps-update")]
          [tip (plugin-repository! "steps-update" '((define (who) "second")))])
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--update") #f file-allowed)])
@@ -184,7 +184,7 @@
         (check (and (for-all values positions) (apply < positions))))
       (check-equal? tip (line-commit home 'steps-update)))))
 
-(test "a tuna --update whose new configuration does not compile shows the check's report and changes nothing"
+(test "a example --update whose new configuration does not compile shows the check's report and changes nothing"
   (let* ([home (installed-scenario! "steps-broken")]
          [installed (line-commit home 'steps-broken)])
     (plugin-repository! "steps-broken" '((define)))

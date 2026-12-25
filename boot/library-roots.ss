@@ -7,3 +7,6 @@
              (errorf 'build "~a is missing; fetch it with git submodule update --init -- lib" root))
            root))
        (sort string<? (directory-list "lib"))))
+
+;; The program's own libraries, copied there by make.
+(set! library-roots (append library-roots '("build/program/src")))

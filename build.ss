@@ -8,9 +8,9 @@
 (optimize-level 2)
 ;; Keeps the frame of a failing call, so a backtrace points at the call.
 (debug-level 2)
-;; Without inspector information a procedure that Tuna's libraries make,
+;; Without inspector information a procedure that the program's libraries make,
 ;; such as the one a changeable definition's name gives, prints with no
-;; position in Tuna's source; a module's procedures keep their own.
+;; position in the program's source; a module's procedures keep their own.
 (generate-inspector-information #f)
 (compile-file-message #f)
 
@@ -94,23 +94,41 @@
 ;; Written only when it changes: a newer include makes Chez compile the
 ;; library again, and everything that imports it. Tags are left out, so
 ;; the version is always a commit, whatever a release is named.
-(define (write-version! file)
-  (let ([described (let-values ([(to from errors pid)
-                                  (open-process-ports "git describe --always --dirty --exclude='*'" (buffer-mode block)
-                                    (native-transcoder))])
-                     (close-port to)
-                     (let* ([line (get-line from)] [said (get-string-all errors)])
-                       (close-port from)
-                       (close-port errors)
-                       (if (or (eof-object? line) (string=? line ""))
-                           (errorf 'build "git describe gave no version: ~a" (if (eof-object? said) "" said))
-                           line)))])
-    (unless (and (file-exists? file) (equal? described (call-with-input-file file read)))
-      (call-with-output-file file (lambda (p) (write described p) (newline p)) 'replace))))
+(define (write-fact! file datum)
+  (unless (and (file-exists? file) (equal? datum (call-with-input-file file read)))
+    (call-with-output-file file (lambda (p) (write datum p) (newline p)) 'replace)))
 
+;; The first line git prints and what it says instead, each #f for none.
+(define (git arguments)
+  (let-values ([(to from errors pid)
+                (open-process-ports (string-append "git " arguments) (buffer-mode block) (native-transcoder))])
+    (close-port to)
+    (let* ([line (get-line from)] [said (get-string-all errors)])
+      (close-port from)
+      (close-port errors)
+      (values (and (string? line) (not (string=? line "")) line) (and (string? said) said)))))
+
+(define (program-commit)
+  (let-values ([(line said) (git (string-append "-C '" (getenv "PROGRAM") "' describe --always --dirty --exclude='*'"))])
+    (or line (errorf 'build "git describe gave no version: ~a" (or said "")))))
+
+;; The kernel's address and commit, and the plugins it holds, for a program
+;; whose configuration has no source with them: only here is it known where
+;; this kernel came from.
+(define (kernel-facts)
+  (define (first-of arguments) (let-values ([(line said) (git arguments)]) line))
+  (define (without-git address)
+    (let ([n (and address (string-length address))])
+      (if (and n (> n 4) (string=? ".git" (substring address (- n 4) n))) (substring address 0 (- n 4)) address)))
+  (list (without-git (first-of "config --get remote.origin.url")) (first-of "rev-parse HEAD")
+    (map string->symbol
+      (filter (lambda (name) (file-exists? (format "plugins/~a/src/~a.sls" name name))) (sort string<? (directory-list "plugins"))))))
+
+(write-fact! "src/kernel/program.txt" (list 'quote (list (getenv "NAME") (getenv "TITLE"))))
+(write-fact! "src/kernel/origin.txt" (list 'quote (kernel-facts)))
 ;; Not version.ss: Chez looks for a library in a .ss file before a .sls,
-;; so it would take that file for (tuna version).
-(write-version! "src/tuna/version.txt")
+;; so it would take that file for (kernel version).
+(write-fact! "src/kernel/version.txt" (program-commit))
 
 (build-each maybe-compile-library
   (apply append (map (lambda (root) (find-files root "sls")) source-roots)))

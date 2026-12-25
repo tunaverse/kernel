@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (plugin (main-thread poster))
 (define go (box #f))
 (define posted (box #f))

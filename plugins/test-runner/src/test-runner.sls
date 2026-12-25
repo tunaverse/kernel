@@ -1,6 +1,6 @@
-#!tuna
+#!kernel
 (plugin test-runner)
-(import (plugins) (plugins files) (plugins installs) (plugins process)
+(import (kernel program) (plugins) (plugins files) (plugins installs) (only (plugins conditions) condition-text) (plugins process)
         (rename (only (chezscheme) collect-request-handler) (collect-request-handler chez:collect-request-handler)))
 
 (define %parallel 4)
@@ -24,7 +24,7 @@
     (let*-values ([(skipped runnable) (%partition-skipped (apply append (map (lambda (entry) (or (cdr entry) '())) found)))]
                   [(queue) (if base (%affected-files base runnable) runnable)])
       (let* ([start (current-time 'time-monotonic)]
-             [root (format "~a/tuna-test-~a" (%real-temporary-folder) (get-process-id))]
+             [root (format "~a/~a-test-~a" (%real-temporary-folder) program-name (get-process-id))]
              [count 0]
              [failures '()]
              [skips '()]
@@ -48,7 +48,7 @@
                                  (set! passed? #f))
                                (when skipped-whole? (set! files-skipped (+ files-skipped 1)))
                                (set! skips (append (map (lambda (reason) (cons file reason)) reasons) skips)))
-                             ;; A program a test held outlives its Tuna, and ends
+                             ;; A program a test held outlives its process, and ends
                              ;; once its data folder is gone.
                              (delete-tree home))
                            (loop)))))))
@@ -106,7 +106,7 @@
   (let ([took (time-difference (current-time 'time-monotonic) start)])
     (+ (time-second took) (/ (time-nanosecond took) 1e9))))
 
-;; Every test file's Tuna shares the runner's store and one compiled
+;; Every test file's process shares the runner's store and one compiled
 ;; folder per working tree, so what one compiles the next loads. They are
 ;; compiled first, once, by an install that also walks the test files.
 (define %shared-folders #f)
@@ -116,13 +116,13 @@
          [configuration (string-append (path-parent (plugins:configuration-file)) "/tests/"
                           (number->string (equal-hash trees) 16) ".ss")])
     (set! %shared-folders
-      (list (cons "TUNA_STORE" (or (%variable "TUNA_STORE") (plugins:store)))
-            (cons "TUNA_COMPILED" (or (%variable "TUNA_COMPILED") (plugins:compiled-folder configuration)))))
+      (list (cons (program-variable "STORE") (or (%variable (program-variable "STORE")) (plugins:store)))
+            (cons (program-variable "COMPILED") (or (%variable (program-variable "COMPILED")) (plugins:compiled-folder configuration)))))
     (let ([home (string-append root "/install")])
       (%run-script
         (string-append "set -e\n" (%home-script home #f)
-          (format "printf '%s' ~a > ~a\n" (shell-quote (apply string-append (map %source-text trees)))
-            (shell-quote (string-append home "/.config/tuna/init.ss")))))
+          (format "printf '%s' ~a > ~a\n" (shell-quote (%lines-text (%sources-of trees)))
+            (shell-quote (string-append home "/.config/" program-name "/init.ss")))))
       ;; The command names every test file. %run-script hands its script to
       ;; the shell as one argument, which Linux refuses at 128 KB, so the
       ;; shell reads this one from a file.
@@ -141,7 +141,7 @@
               #t
               (begin
                 (printf "FAIL install: exited with status ~a\n~a" status (%labelled "output" output))
-                (%print-build-logs (string-append home "/.cache/tuna/builds"))
+                (%print-build-logs (string-append home "/.cache/" program-name "/builds"))
                 (flush-output-port (current-output-port))
                 #f)))))))
 
@@ -167,14 +167,14 @@
     (unless running (assertion-violation 'test-runner:plugins-folder "no test file is running"))
     (string-append (%working-tree running) "/plugins")))
 
-;; A file holding this Tuna's roots, for a Chez script a test starts to
-;; find the libraries this Tuna uses.
+;; A file holding this process's roots, for a Chez script a test starts to
+;; find the libraries this process uses.
 (define (roots-file)
   (let ([file (string-append (getenv "HOME") "/library-directories.ss")])
     (call-with-output-file file (lambda (p) (write (library-directories) p)) 'replace)
     file))
 
-;; The folder holding plugins/ above a test file: Tuna's own tests sit in
+;; The folder holding plugins/ above a test file: the program's own tests sit in
 ;; its tests/, a plugin's in plugins/NAME/tests/, and a test's own test
 ;; files deeper in either.
 ;; A folder's name alone does not tell: a working tree may itself be
@@ -196,7 +196,26 @@
 
 (define (%source-line tree) `(source working-tree (local ,tree)))
 
-(define (%source-text tree) (format "~s\n" (%source-line tree)))
+;; The plugins the kernel's repository holds, for a tree that is not a
+;; checkout of it, as the running program's kernel has them. #f where that
+;; is not to be had, which matters only to a tree that imports one, and
+;; whose install then says which.
+(define %kernel-line 'unasked)
+(define (%kernel-lines trees)
+  (if (exists (lambda (tree) (%plugin-folder? (string-append tree "/plugins/plugins"))) trees)
+      '()
+      (begin
+        (when (eq? %kernel-line 'unasked)
+          (set! %kernel-line
+            (guard (c [(not (cancelled? c))
+                       (printf "the kernel's own plugins are not given to these tests: ~a\n" (condition-text c))
+                       (flush-output-port (current-output-port))
+                       #f])
+              (plugins:kernel-source))))
+        (if %kernel-line (list %kernel-line) '()))))
+
+(define (%sources-of trees) (append (map %source-line trees) (%kernel-lines trees)))
+(define (%lines-text lines) (apply string-append (map (lambda (line) (format "~s\n" line)) lines)))
 
 ;; Whether a file's imports reach a plugin for another system is asked of
 ;; the plugins of the file's working tree, which the runner's own
@@ -204,8 +223,8 @@
 ;; does for the install.
 (define (%partition-skipped files)
   (for-each
-    (lambda (tree) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form (%source-line tree)))))
-    (%working-trees (map normal-path files)))
+    (lambda (line) (call-as-owner (plugins:repl-owner) (lambda () (plugins:eval-form line))))
+    (%sources-of (%working-trees (map normal-path files))))
   (partition (lambda (file) (plugins:skipped-by file (%lib-to-copy (normal-path file)))) files))
 
 (define (%working-trees files)
@@ -281,7 +300,7 @@
       [(char=? (string-ref s i) #\nul) (loop (fx+ i 1) (fx+ i 1) (cons (substring s start i) parts))]
       [else (loop start (fx+ i 1) parts)])))
 
-;; A plugin's files in folders under its tests/ are run by the Tunas its
+;; A plugin's files in folders under its tests/ are run by the processes its
 ;; tests launch, which no test's imports name, and which test launches
 ;; which is not known, so each counts for every test of the plugin.
 (define (%launched-files tests)
@@ -415,11 +434,11 @@
 (define (home-environment home)
   (unless (string? home) (assertion-violation 'test-runner:home-environment "not a string" home))
   `(("HOME" . ,home) ("TMPDIR" . ,(string-append home "/tmp")) ("GIT_CONFIG_NOSYSTEM" . "1")
-    ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f) ("TUNA_TESTS" . "1")
+    ("XDG_CONFIG_HOME" . #f) ("XDG_DATA_HOME" . #f) ("XDG_CACHE_HOME" . #f) (,(program-variable "TESTS") . "1")
     ,@(or %shared-folders
-          (map (lambda (name) (cons name (%variable name))) '("TUNA_STORE" "TUNA_COMPILED")))))
+          (map (lambda (name) (cons name (%variable name))) (list (program-variable "STORE") (program-variable "COMPILED"))))))
 
-;; The sources of the running configuration, which a test's own Tuna
+;; The sources of the running configuration, which a test's own process
 ;; needs to find any plugin.
 (define (%sources-text)
   (let ([file (plugins:configuration-file)])
@@ -447,11 +466,11 @@
            (string-append
              (%home-script home (%lib-to-copy running))
              (if init
-                 (format "cp ~a ~a\n" (shell-quote init) (shell-quote (string-append home "/.config/tuna/init.ss")))
-                 (format ": > ~a\n" (shell-quote (string-append home "/.config/tuna/init.ss"))))))
+                 (format "cp ~a ~a\n" (shell-quote init) (shell-quote (string-append home "/.config/" program-name "/init.ss")))
+                 (format ": > ~a\n" (shell-quote (string-append home "/.config/" program-name "/init.ss"))))))
          ;; After the copy's own forms, so the line numbers its reports
          ;; give are the file's.
-         (call-with-output-file (string-append home "/.config/tuna/init.ss")
+         (call-with-output-file (string-append home "/.config/" program-name "/init.ss")
            (lambda (p) (put-string p sources))
            'append)
          (void)))]))
@@ -460,9 +479,9 @@
   (let ([q shell-quote])
     (string-append
       "set -e\n"
-      (format "mkdir -p ~a ~a\n" (q (string-append home "/tmp")) (q (string-append home "/.config/tuna/lib")))
+      (format "mkdir -p ~a ~a\n" (q (string-append home "/tmp")) (q (string-append home "/.config/" program-name "/lib")))
       (if (and lib (file-directory? lib))
-          (format "cp -R ~a ~a\n" (q (string-append lib "/.")) (q (string-append home "/.config/tuna/lib/")))
+          (format "cp -R ~a ~a\n" (q (string-append lib "/.")) (q (string-append home "/.config/" program-name "/lib/")))
           ""))))
 
 ;; macOS's system holds one lock from a command's start to its end, so
@@ -472,7 +491,7 @@
 ;; redirects its own output first. Chez's collector reaps the shell and
 ;; keeps no status, so the shell writes it to a file.
 (define (%run-script script)
-  (let ([status-file (string-append (%temporary-folder) "/tuna-status-" (gensym->unique-string (gensym)))])
+  (let ([status-file (string-append (%temporary-folder) "/" program-name "-status-" (gensym->unique-string (gensym)))])
     (join
       (fork-task
         (lambda (restore)
@@ -491,7 +510,7 @@
 
 (define (%launch file home)
   (let* ([program (normal-path (car (command-line)))]
-         [scratch (string-append (%temporary-folder) "/tuna-test-" (gensym->unique-string (gensym)))]
+         [scratch (string-append (%temporary-folder) "/" program-name "-test-" (gensym->unique-string (gensym)))]
          [output (string-append scratch ".out")]
          [errors (string-append scratch ".err")]
          [timed-out (string-append scratch ".timed-out")]
@@ -502,8 +521,8 @@
               (format "exec </dev/null >~a 2>~a\n" (q output) (q errors))
               (%home-script home (%lib-to-copy file))
               (format "[ -e ~a ] || printf '%s' ~a > ~a\n"
-                (q (string-append home "/.config/tuna/init.ss")) (q (%source-text (%working-tree file)))
-                (q (string-append home "/.config/tuna/init.ss")))
+                (q (string-append home "/.config/" program-name "/init.ss")) (q (%lines-text (%sources-of (list (%working-tree file)))))
+                (q (string-append home "/.config/" program-name "/init.ss")))
               (format "cd ~a\n" (q home))
               (time-limited-script
                 (format "env~{ -u ~a~}~{ ~a~} ~a ~a"
@@ -557,7 +576,7 @@
 ;; (repl), are not the file's.
 (define (%owner-name file)
   (let* ([tests (%tests-folder file)]
-         [plugin (or (%tests-plugin file) 'tuna)])
+         [plugin (or (%tests-plugin file) (string->symbol program-name))])
     (let loop ([path (path-root file)] [parts '()])
       (if (string=? path tests)
           `(test-file ,plugin ,@parts)

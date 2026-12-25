@@ -1,7 +1,7 @@
 (library (plugins plugin-forms)
   (export plugin eval-plugin-form compile-plugin-form call-placing-errors)
-  (import (chezscheme) (plugins scripts) (only (tuna) module-definitions) (tuna names) (tuna settings)
-          (only (tuna modules) tuna-module-body made-plugin? note-made-plugin! library-of-name)
+  (import (chezscheme) (plugins scripts) (only (kernel) module-definitions) (kernel names) (kernel settings)
+          (only (kernel modules) kernel-module-body made-plugin? note-made-plugin! library-of-name)
           (only (lang language) call-with-library-lock))
 
   ;; A name a macro writes in its template is its own, and no importer sees
@@ -44,11 +44,11 @@
          (with-syntax ([author (syntax-case #'given () [(part ... last) #'last] [_ #'given])])
            (with-syntax ([name (datum->syntax #'author (heading-name (syntax->datum #'(plugin given))))]
                          [(form ...) (datum->syntax #'author (without-context #'(form1 form2 ...)))]
-                         [(spec ...) (datum->syntax #'author `(,@plugin-imports (only (tuna modules) tuna-module-body)))])
+                         [(spec ...) (datum->syntax #'author `(,@plugin-imports (only (kernel modules) kernel-module-body)))])
              (with-syntax ([(part ...)
                             #'((export)
                                (import spec ...)
-                               (module contents () (tuna-module-body author name form ...))
+                               (module contents () (kernel-module-body author name form ...))
                                (export (import contents)))])
                (check-plugin (syntax->datum #'name) (without-context #'(library (plugin checked) part ...)) x)
                #'(begin (library name part ...) (plugin-made! 'name)))))]

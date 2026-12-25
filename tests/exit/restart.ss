@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (exit log))
+#!kernel
+(import (kernel) (exit log))
 
 (on-exit (lambda () (exit/log:note! "exit action")))
 

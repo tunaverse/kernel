@@ -1,5 +1,5 @@
-#!tuna
-(import (tuna) (test) (test-runner) (plugins) (plugins-test) (plugins library-lines) (plugins process))
+#!kernel
+(import (kernel) (test) (test-runner) (plugins) (plugins-test) (plugins library-lines) (plugins process))
 
 (define tree (path-parent (test-runner:plugins-folder)))
 
@@ -17,7 +17,7 @@
 
 (define systems-commit
   (plugins-test:commit! "systems"
-    (list (cons "plugins/elsewhere/tuna.manifest"
+    (list (cons "plugins/elsewhere/kernel.manifest"
                 (plugins-test:forms-text
                   `((system ,other)
                     (library chez-failing (git ,(plugins-test:remote-url "chez-failing")) (commit ,failing)
@@ -25,7 +25,7 @@
           (plugins-test:plugin-file "elsewhere" '((import (failing)) (define (setting) 'elsewhere)))
           (plugins-test:plugin-file "uses-elsewhere" '((import (elsewhere)) (call-with-output-file "uses-elsewhere-ran" (lambda (p) (write 'ran p)))))
           (cons "plugins/uses-elsewhere/tests/uses-elsewhere.ss" "(import (elsewhere))\n")
-          (cons "plugins/here/tuna.manifest" (plugins-test:forms-text `((system ,plugins:system))))
+          (cons "plugins/here/kernel.manifest" (plugins-test:forms-text `((system ,plugins:system))))
           (plugins-test:plugin-file "here" '((define (who) 'here)))
           (cons "plugins/here/tests/uses-here.ss" "(import (here))\n"))))
 
@@ -35,13 +35,13 @@
 
 (define home (plugins-test:scenario "systems"))
 
-(plugins-test:write-file! (plugins-test:scenario-file home ".config" "tuna" "lib" "x.sls")
+(plugins-test:write-file! (plugins-test:scenario-file home ".config" "example" "lib" "x.sls")
   (plugins-test:module-text 'x '((import (elsewhere)) (define (y) 'x))))
 
 (define configuration
-  `((source tuna (local ,tree))
+  `((source example (local ,tree))
     ,(systems-source)
-    (import (tuna))
+    (import (kernel))
     (define clause-ran #f)
     (use-plugin elsewhere (config (set! clause-ran #t)))
     (use-plugin uses-elsewhere)
@@ -97,7 +97,7 @@
   (check-equal? 'elsewhere (plugins:skipped-by test-file #f))
   (check-equal? #f (plugins:skipped-by (string-append (plugins-test:remote-folder "systems") "/plugins/here/tests/uses-here.ss") #f)))
 
-(test "a test file's lib/ modules are found in the lib/ folder its Tuna will have, and not in another"
+(test "a test file's lib/ modules are found in the lib/ folder its process will have, and not in another"
   (let* ([folder (string-append (getenv "HOME") "/own-lib")]
          [lib (string-append folder "/lib")]
          [file (string-append folder "/tests/uses-own.ss")])
@@ -109,7 +109,7 @@
     (check-equal? #f (plugins:skipped-by file (string-append folder "/elsewhere"))))
   (check-equal? 'elsewhere (plugins:skipped-by test-file #f)))
 
-(test "a tuna.manifest's system line names known systems, at least one, once"
+(test "a kernel.manifest's system line names known systems, at least one, once"
   (let ([refused (lambda (text) (plugins-test:raised-message (lambda () (read-manifest "m" text))))])
     (check-equal? "m holds (system linx); a plugin's one system line names one or more of linux, macos, ios" (refused "(system linx)\n"))
     (check-equal? "m holds (system); a plugin's one system line names one or more of linux, macos, ios" (refused "(system)\n"))
@@ -139,7 +139,7 @@
 
 (test "a start reads a built plugin's system line from its folder, so it runs no git for it"
   (let ([home (plugins-test:scenario "systems-warm")] [bin (plugins-test:logging-git (plugins-test:home-path "systems-git"))]
-        [forms `((source systems (git ,(plugins-test:remote-url "systems")) (commit ,systems-commit)) (import (tuna)) (use-plugin here))])
+        [forms `((source systems (git ,(plugins-test:remote-url "systems")) (commit ,systems-commit)) (import (kernel)) (use-plugin here))])
     (let-values ([(status result errors) (plugins-test:start-scenario home forms '((here:who)))])
       (check-equal? '(here) result))
     (let-values ([(status result errors)

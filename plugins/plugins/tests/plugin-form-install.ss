@@ -1,4 +1,4 @@
-#!tuna
+#!kernel
 (import (test) (plugins) (plugins-test))
 
 (define (who-plugin name who) (plugins-test:plugin-file name `((define (who) ,who))))
@@ -21,7 +21,7 @@
     ,(made-form home)
     (plugin again (import (made)) (define (ask) (made:who)))
     (use-plugin made (config (plugin inner (import (again)) (define (ask) (again:ask)))))
-    (import (tuna) (relies) (again) (inner))
+    (import (kernel) (relies) (again) (inner))
     ,@more))
 
 (define (install home)
@@ -37,7 +37,7 @@
 
 (test "a plugin form that does not compile fails the install, which names it and its place"
   (let ([home (plugins-test:scenario "broken")])
-    (plugins-test:write-scenario-init! home '((import (tuna)) (plugin broken (define (f) (nowhere)))))
+    (plugins-test:write-scenario-init! home '((import (kernel)) (plugin broken (define (f) (nowhere)))))
     (let-values ([(status output errors) (install home)])
       (check-equal? 1 status)
       (check (plugins-test:contains? output "plugin (broken) does not compile: attempt to reference unbound identifier nowhere at line 2")))))
@@ -58,9 +58,9 @@
 
 ;; What it makes, no install can see.
 (define (hidden-forms home)
-  (plugins-test:write-file! (string-append home "/habits.ss") "#!tuna\n(plugin habits)\n(define (who) 'habits)\n")
+  (plugins-test:write-file! (string-append home "/habits.ss") "#!kernel\n(plugin habits)\n(define (who) 'habits)\n")
   `((source set (git ,url) (commit ,c1))
-    (import (tuna) (alpha))
+    (import (kernel) (alpha))
     (load ,(string-append home "/habits.ss"))
     (define-syntax make (syntax-rules () [(_ name) (plugin name (define (who) 'made-by-a-macro))]))
     (make hidden)
@@ -109,7 +109,7 @@
   (let* ([commits (plugins-test:commits! "mended" (list (list (plugins-test:plugin-file "omega" (dying 7))) (list (who-plugin "omega" "o2"))))]
          [home (plugins-test:scenario "mended")])
     (plugins-test:write-scenario-init! home
-      `((source fatal (git ,(plugins-test:remote-url "mended")) (commit ,(car commits))) (import (tuna) (omega))))
+      `((source fatal (git ,(plugins-test:remote-url "mended")) (commit ,(car commits))) (import (kernel) (omega))))
     (let-values ([(status output errors) (plugins-test:run-scenario home '("--update"))])
       (check-equal? 0 status))
     (check-equal? (cadr commits) (cadr (assq 'commit (cddr (car (plugins-test:scenario-forms home))))))))

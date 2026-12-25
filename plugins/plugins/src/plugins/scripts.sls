@@ -1,6 +1,6 @@
 (library (plugins scripts)
   (export form-reader script-reader plugin-heading? plugin-form? plugin-form-name)
-  (import (chezscheme) (lang reader) (lang language) (only (tuna names) heading-name))
+  (import (chezscheme) (lang reader) (lang language) (only (kernel names) heading-name))
 
   (define (plugin-heading? x) (and (heading-name x) #t))
 
