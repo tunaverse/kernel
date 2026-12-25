@@ -61,7 +61,7 @@
     (make-folders! (string-append (store home) "/libraries"))
     (for-each
       (lambda (library) (run-program "cp" (list "-R" (format "~a/libraries/~a" (plugins:store) library) (string-append (store home) "/libraries/"))))
-      '("chez-test" "chez-process"))
+      '("chez-test" "chez-property" "chez-process"))
     home))
 (define configuration `((source checkout (local ,checkout)) ,distant-source (import (tuna)) (use-plugin alpha (source checkout)) (use-plugin beta)))
 (define-values (status running errors)

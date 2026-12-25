@@ -1,5 +1,10 @@
 (library chez-test
   (git "https://github.com/jaybonthius/chez-test.git")
-  (commit "d89c87c3d9fad2f4ae853c01c5d8b333d8128dfa")
+  (commit "402456720c4735b769e7695ad69cc24117b8eb58")
   (library-directories ("src" . "build/obj/src"))
   (build))
+(library chez-property
+  (git "https://github.com/jaybonthius/chez-property.git")
+  (commit "f81b20a7e443c7aff65e6e645c7b3954fb929764")
+  (library-directories "src")
+  (build "true"))
